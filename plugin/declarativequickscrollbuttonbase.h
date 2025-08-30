@@ -5,8 +5,9 @@
 
 #include <QQuickItem>
 #include <QPointF>
+#include <silicaitem.h>
 
-class DeclarativeQuickScrollButtonBase : public QQuickItem
+class DeclarativeQuickScrollButtonBase : public Silica::Item
 {
     Q_OBJECT
     Q_PROPERTY(bool pressed READ pressed NOTIFY pressedChanged)

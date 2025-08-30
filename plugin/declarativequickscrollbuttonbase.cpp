@@ -6,7 +6,7 @@
 #include <QQuickWindow>
 
 DeclarativeQuickScrollButtonBase::DeclarativeQuickScrollButtonBase(QQuickItem *parent)
-    : QQuickItem(parent)
+    : Silica::Item(parent)
 {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptTouchEvents(true);
