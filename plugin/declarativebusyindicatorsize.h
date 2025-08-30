@@ -11,9 +11,10 @@ class DeclarativeBusyIndicatorSize : public QObject
 
 public:
     enum Size {
-        Small = 0,
-        Medium = 1,
-        Large = 2
+        ExtraSmall = 0,
+        Small = 1,
+        Medium = 2,
+        Large = 3
     };
     Q_ENUM(Size)
 

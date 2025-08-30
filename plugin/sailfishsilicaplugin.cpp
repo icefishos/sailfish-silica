@@ -139,6 +139,7 @@ public:
             qRegisterMetaType<NoticeData>("NoticeData");
 
             // Public enum/uncreatable helpers
+            qmlRegisterUncreatableType<DeclarativeBusyIndicatorSize>(uri, 1, 0, "BusyIndicatorSize", "Enums only");
             qmlRegisterUncreatableType<DeclarativeDateTime>(uri, 1, 0, "DateTime", "Enums only");
             qmlRegisterUncreatableType<DeclarativeDialogResult>(uri, 1, 0, "DialogResult", "Enums only");
             qmlRegisterUncreatableType<DeclarativeDialogStatus>(uri, 1, 0, "DialogStatus", "Enums only");
@@ -201,7 +202,6 @@ public:
             qmlRegisterUncreatableType<DeclarativeDragFilter>(uri, 1, 0, "DragFilter", "Attached-only");
 
             // Private enum types
-            qmlRegisterUncreatableType<DeclarativeBusyIndicatorSize>(uri, 1, 0, "BusyIndicatorSize", "BusyIndicatorSize is an enum type");
             qmlRegisterUncreatableType<DeclarativeCutoutMode>(uri, 1, 0, "CutoutMode", "CutoutMode is an enum type");
             qmlRegisterUncreatableType<DeclarativeFocusBehavior>(uri, 1, 0, "FocusBehavior", "FocusBehavior is an enum type");
             qmlRegisterUncreatableType<QuickScrollDirection>(uri, 1, 0, "QuickScrollDirection", "QuickScrollDirection is an enum type");
