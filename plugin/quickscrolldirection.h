@@ -14,6 +14,7 @@ public:
         NoDirection = 0x00,
         Up = 0x01,
         Down = 0x02,
+        UpAndDown = Up | Down,
         Left = 0x04,
         Right = 0x08,
         Vertical = Up | Down,
