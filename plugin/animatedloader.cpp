@@ -355,35 +355,62 @@ void AnimatedLoader::itemError(const QString &errorString)
 }
 void AnimatedLoader::handleIncubatorStatus(QQmlIncubator::Status status)
 {
-    if (status == QQmlIncubator::Loading) return;
-    if (status == QQmlIncubator::Error) {
-        setStatus(Error);
+    switch (status) {
+    case QQmlIncubator::Null:
+    case QQmlIncubator::Loading:
+        break;
+    case QQmlIncubator::Ready: {
+        QObject *obj = m_incubator->object();
+
+        m_incubator->clear(); // Clear the incubator
+
+        auto newItem = qobject_cast<QQuickItem*>(obj);
+        if (!newItem) {
+            delete obj;
+            setStatus(Error);
+            emit error(QStringLiteral("The source object is not a QQuickItem"));
+            updatePolish();
+            return;
+        }
+
+        // Check for attached properties
+        if (auto *attached = qobject_cast<AnimatedLoaderAttached*>(
+                qmlAttachedPropertiesObject<AnimatedLoader>(newItem, false))) {
+            switch (attached->status()) {
+            case Null:
+            case Error:
+                setStatus(Error);
+                emit error(attached->errorString());
+                return;
+            case Loading:
+                attached->setLoader(this);
+                m_loadingItem = attached;
+                return;
+            case Ready:
+                break;
+            }
+        }
+
+        // Decull and replace
+        QQuickItemPrivate::get(newItem)->setCulled(false);
+        replaceItem(newItem);
+        m_animateReplace = true;
+        setStatus(Ready);
+        emit loaded();
+        return;
+    }
+    case QQmlIncubator::Error: {
+        qmlInfo(this) << m_incubator->errors();
         QStringList errs;
         const auto list = m_incubator->errors();
         for (const auto &e : list) errs << e.toString();
+        setStatus(Error);
         emit error(errs.join('\n'));
         // Continue polish to potentially unload/cleanup
         updatePolish();
         return;
     }
-
-    QObject *obj = m_incubator->object();
-    auto newItem = qobject_cast<QQuickItem*>(obj);
-    if (!newItem) {
-        delete obj;
-        setStatus(Error);
-        emit error(QStringLiteral("Create failed"));
-        updatePolish();
-        return;
     }
-
-    // Decull and replace
-    // setInitialState is called earlier via Incubator::setInitialState
-    QQuickItemPrivate::get(newItem)->setCulled(false);
-    replaceItem(newItem);
-    m_animateReplace = true;
-    setStatus(Ready);
-    emit loaded();
 }
 
 void AnimatedLoader::componentComplete()
