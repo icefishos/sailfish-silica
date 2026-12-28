@@ -1,5 +1,6 @@
 # Library target
 add_library(sailfishsilica SHARED
+    linkparser.cpp
     highlightimagebase.cpp
     mousearea.cpp
     rectangle.cpp
