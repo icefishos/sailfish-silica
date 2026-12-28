@@ -121,6 +121,8 @@ DeclarativeWindow::DeclarativeWindow(QQuickItem *parent)
 
 DeclarativeWindow::~DeclarativeWindow()
 {
+    // Items update their mouse filters when they lose the scene. Do that while the list still exists.
+    setParentItem(nullptr);
 }
 
 void DeclarativeWindow::setExplicitOrientation(DeclarativeOrientation::Orientation orientation)
