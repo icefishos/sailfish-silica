@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativedimmedregion.h"
-#include <QSGNode>
-#include <QSGGeometryNode>
-#include <QSGFlatColorMaterial>
+
 #include <QRegion>
-#include <QPainterPath>
+#include <QSGFlatColorMaterial>
+#include <QSGGeometryNode>
+
+namespace {
+
+// QRegion has whole numbers only, so it gets the coordinates in parts of a pixel.
+const int Precision = 256;
+
+QRect toFixed(const QRectF &rect)
+{
+    return QRect(int(rect.x() * Precision), int(rect.y() * Precision),
+                 int(rect.width() * Precision), int(rect.height() * Precision));
+}
+
+} // namespace
 
 DeclarativeDimmedRegion::DeclarativeDimmedRegion(QQuickItem *parent)
-    : QQuickItem(parent)
+    : Silica::Item(parent)
 {
-    setFlag(QQuickItem::ItemHasContents, true);
+    setFlag(ItemHasContents);
 }
 
 void DeclarativeDimmedRegion::setColor(const QColor &color)
@@ -26,7 +38,6 @@ void DeclarativeDimmedRegion::setArea(const QRectF &area)
 {
     if (m_area != area) {
         m_area = area;
-        m_regionDirty = true;
         update();
         emit areaChanged();
     }
@@ -34,12 +45,14 @@ void DeclarativeDimmedRegion::setArea(const QRectF &area)
 
 void DeclarativeDimmedRegion::setTarget(QQuickItem *target)
 {
-    if (m_target != target) {
-        m_target = target;
-        m_regionDirty = true;
-        update();
-        emit targetChanged();
-    }
+    if (m_target == target)
+        return;
+    m_target = target;
+    rewatch();
+    if (m_target)
+        setVisible(true);
+    update();
+    emit targetChanged();
 }
 
 QQmlListProperty<QQuickItem> DeclarativeDimmedRegion::excludeList()
@@ -47,151 +60,126 @@ QQmlListProperty<QQuickItem> DeclarativeDimmedRegion::excludeList()
     return QQmlListProperty<QQuickItem>(this, nullptr, appendExclude, excludeCount, excludeAt, clearExclude);
 }
 
-void DeclarativeDimmedRegion::appendExclude(QQmlListProperty<QQuickItem> *prop, QQuickItem *item)
+void DeclarativeDimmedRegion::appendExclude(QQmlListProperty<QQuickItem> *property, QQuickItem *item)
 {
-    DeclarativeDimmedRegion *region = qobject_cast<DeclarativeDimmedRegion*>(prop->object);
-    if (region && item) {
-        region->m_excludedItems.append(item);
-        region->m_regionDirty = true;
-        region->watchExcludedItems();
+    auto *region = static_cast<DeclarativeDimmedRegion *>(property->object);
+    if (item) {
+        region->m_excluded.append(item);
+        region->watch(item);
         region->update();
     }
 }
 
-int DeclarativeDimmedRegion::excludeCount(QQmlListProperty<QQuickItem> *prop)
+int DeclarativeDimmedRegion::excludeCount(QQmlListProperty<QQuickItem> *property)
 {
-    DeclarativeDimmedRegion *region = qobject_cast<DeclarativeDimmedRegion*>(prop->object);
-    return region ? region->m_excludedItems.count() : 0;
+    return static_cast<DeclarativeDimmedRegion *>(property->object)->m_excluded.count();
 }
 
-QQuickItem* DeclarativeDimmedRegion::excludeAt(QQmlListProperty<QQuickItem> *prop, int index)
+QQuickItem *DeclarativeDimmedRegion::excludeAt(QQmlListProperty<QQuickItem> *property, int index)
 {
-    DeclarativeDimmedRegion *region = qobject_cast<DeclarativeDimmedRegion*>(prop->object);
-    return region && index >= 0 && index < region->m_excludedItems.count() 
-           ? region->m_excludedItems.at(index) : nullptr;
+    return static_cast<DeclarativeDimmedRegion *>(property->object)->m_excluded.value(index);
 }
 
-void DeclarativeDimmedRegion::clearExclude(QQmlListProperty<QQuickItem> *prop)
+void DeclarativeDimmedRegion::clearExclude(QQmlListProperty<QQuickItem> *property)
 {
-    DeclarativeDimmedRegion *region = qobject_cast<DeclarativeDimmedRegion*>(prop->object);
-    if (region) {
-        region->unwatchExcludedItems();
-        region->m_excludedItems.clear();
-        region->m_regionDirty = true;
-        region->update();
-    }
-}
-
-QSGNode *DeclarativeDimmedRegion::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
-{
-    if (m_regionDirty) {
-        updateRegion();
-    }
-
-    QSGGeometryNode *node = static_cast<QSGGeometryNode *>(oldNode);
-    if (!node) {
-        node = new QSGGeometryNode;
-        QSGGeometry *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 0);
-        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
-        node->setGeometry(geometry);
-        node->setFlag(QSGNode::OwnsGeometry);
-
-        QSGFlatColorMaterial *material = new QSGFlatColorMaterial;
-        material->setColor(m_color);
-        node->setMaterial(material);
-        node->setFlag(QSGNode::OwnsMaterial);
-    } else {
-        QSGFlatColorMaterial *material = static_cast<QSGFlatColorMaterial *>(node->material());
-        if (material->color() != m_color) {
-            material->setColor(m_color);
-        }
-    }
-
-    // Convert QRegion to triangles for rendering
-    QPainterPath path;
-    if (m_computedRegion.isEmpty()) {
-        // Fill entire item if no region computed
-        path.addRect(boundingRect());
-    } else {
-        // Convert region to path
-        path.addRegion(m_computedRegion);
-    }
-
-    QSGGeometry *geometry = node->geometry();
-    QVector<QPointF> points = path.toFillPolygon();
-
-    // Convert to triangles (simple triangulation)
-    QVector<QPointF> triangles;
-    for (int i = 1; i < points.size() - 1; ++i) {
-        triangles.append(points[0]);
-        triangles.append(points[i]);
-        triangles.append(points[i + 1]);
-    }
-
-    geometry->allocate(triangles.size());
-    QSGGeometry::Point2D *vertices = geometry->vertexDataAsPoint2D();
-    for (int i = 0; i < triangles.size(); ++i) {
-        vertices[i].set(triangles[i].x(), triangles[i].y());
-    }
-
-    return node;
-}
-
-void DeclarativeDimmedRegion::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry)
-{
-    QQuickItem::geometryChanged(newGeometry, oldGeometry);
-    if (newGeometry != oldGeometry) {
-        m_regionDirty = true;
-        update();
-    }
+    auto *region = static_cast<DeclarativeDimmedRegion *>(property->object);
+    region->m_excluded.clear();
+    region->rewatch();
+    region->update();
 }
 
 void DeclarativeDimmedRegion::updateRegion()
 {
-    m_regionDirty = false;
-
-    // Start with item bounds or specified area
-    QRectF baseRect = m_area.isValid() ? m_area : boundingRect();
-    QRegion region = QRegion(baseRect.toRect());
-
-    // Subtract excluded items
-    for (QQuickItem *item : m_excludedItems) {
-        if (item && item->isVisible()) {
-            QRectF itemRect = item->mapRectToItem(this, item->boundingRect());
-            region = region.subtracted(QRegion(itemRect.toRect()));
-        }
-    }
-
-    m_computedRegion = region;
+    update();
 }
 
-void DeclarativeDimmedRegion::watchExcludedItems()
+// The place of an item also changes when one of the items around it moves.
+void DeclarativeDimmedRegion::watch(QQuickItem *item)
 {
-    // Connect to geometry/visibility changes of excluded items
-    for (QQuickItem *item : m_excludedItems) {
-        if (item) {
-            connect(item, &QQuickItem::widthChanged, this, [this]() {
-                m_regionDirty = true;
-                update();
-            });
-            connect(item, &QQuickItem::heightChanged, this, [this]() {
-                m_regionDirty = true;
-                update();
-            });
-            connect(item, &QQuickItem::visibleChanged, this, [this]() {
-                m_regionDirty = true;
-                update();
-            });
-        }
+    for (; item; item = item->parentItem()) {
+        if (m_watched.contains(item))
+            continue;
+        m_watched.insert(item);
+        connect(item, &QQuickItem::xChanged, this, &DeclarativeDimmedRegion::updateRegion);
+        connect(item, &QQuickItem::yChanged, this, &DeclarativeDimmedRegion::updateRegion);
+        connect(item, &QQuickItem::widthChanged, this, &DeclarativeDimmedRegion::updateRegion);
+        connect(item, &QQuickItem::heightChanged, this, &DeclarativeDimmedRegion::updateRegion);
+        connect(item, &QObject::destroyed, this, &DeclarativeDimmedRegion::watchedItemDestroyed);
     }
 }
 
-void DeclarativeDimmedRegion::unwatchExcludedItems()
+void DeclarativeDimmedRegion::rewatch()
 {
-    // Disconnect from all excluded items
-    for (QQuickItem *item : m_excludedItems) {
-        if (item) {
-            disconnect(item, nullptr, this, nullptr);
-        }
+    for (QObject *item : qAsConst(m_watched))
+        disconnect(item, nullptr, this, nullptr);
+    m_watched.clear();
+    if (m_target)
+        watch(m_target);
+    for (QQuickItem *item : qAsConst(m_excluded))
+        watch(item);
+}
+
+void DeclarativeDimmedRegion::watchedItemDestroyed(QObject *item)
+{
+    m_watched.remove(item);
+    m_excluded.removeAll(static_cast<QQuickItem *>(item));
+    if (m_target == item) {
+        m_target = nullptr;
+        setVisible(false);
     }
+    update();
+}
+
+void DeclarativeDimmedRegion::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry)
+{
+    Silica::Item::geometryChanged(newGeometry, oldGeometry);
+    update();
+}
+
+QSGNode *DeclarativeDimmedRegion::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
+{
+    auto *node = static_cast<QSGGeometryNode *>(oldNode);
+    QRegion region;
+    if (width() > 0 && height() > 0) {
+        region = QRegion(toFixed(m_target ? mapRectFromItem(m_target, m_area) : m_area).normalized());
+        for (QQuickItem *item : qAsConst(m_excluded))
+            region -= toFixed(mapRectFromItem(item, item->boundingRect()));
+    }
+    if (region.isEmpty()) {
+        delete node;
+        return nullptr;
+    }
+
+    if (!node) {
+        node = new QSGGeometryNode;
+        auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 0);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        node->setGeometry(geometry);
+        node->setMaterial(new QSGFlatColorMaterial);
+        node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+    }
+
+    auto *material = static_cast<QSGFlatColorMaterial *>(node->material());
+    if (material->color() != m_color) {
+        material->setColor(m_color);
+        node->markDirty(QSGNode::DirtyMaterial);
+    }
+
+    QSGGeometry *geometry = node->geometry();
+    geometry->allocate(region.rectCount() * 6);
+    QSGGeometry::Point2D *vertex = geometry->vertexDataAsPoint2D();
+    for (const QRect &rect : region) {
+        const float left = float(rect.x()) / Precision;
+        const float top = float(rect.y()) / Precision;
+        const float right = float(rect.x() + rect.width()) / Precision;
+        const float bottom = float(rect.y() + rect.height()) / Precision;
+        (vertex++)->set(left, top);
+        (vertex++)->set(right, top);
+        (vertex++)->set(left, bottom);
+        (vertex++)->set(right, top);
+        (vertex++)->set(right, bottom);
+        (vertex++)->set(left, bottom);
+    }
+    node->markDirty(QSGNode::DirtyGeometry);
+    return node;
 }

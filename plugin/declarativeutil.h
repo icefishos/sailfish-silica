@@ -3,6 +3,7 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVEUTIL_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVEUTIL_H
 
+#include <QJSValue>
 #include <QObject>
 #include <QVariantList>
 #include <QDate>
@@ -14,7 +15,7 @@ public:
     explicit DeclarativeUtil(QObject *parent = nullptr);
 
     Q_INVOKABLE QVariantList weekNumberList(int year, int month, int day, int amount);
-    Q_INVOKABLE void asyncInvoke(const QVariant &callable);
+    Q_INVOKABLE void asyncInvoke(const QJSValue &callable);
     Q_INVOKABLE bool instanceOf(QObject *object, const QString &className);
 
     static DeclarativeUtil *instance();

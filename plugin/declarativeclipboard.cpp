@@ -1,46 +1,37 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativeclipboard.h"
-#include <QGuiApplication>
+
 #include <QClipboard>
+#include <QGuiApplication>
 
 DeclarativeClipboard::DeclarativeClipboard(QObject *parent)
     : QObject(parent)
 {
-    if (auto cb = QGuiApplication::clipboard()) {
-        connect(cb, &QClipboard::dataChanged, this, [this, cb]{
-            const QString t = cb->text();
-            const bool h = !t.isEmpty();
-            if (m_text != t) {
-                m_text = t;
-                emit textChanged();
-            }
-            if (m_hasText != h) {
-                m_hasText = h;
-                emit hasTextChanged();
-            }
-        });
-    }
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &DeclarativeClipboard::onDataChanged);
 }
 
-QString DeclarativeClipboard::text() const {
-     return m_text;
-}
-
-void DeclarativeClipboard::setText(const QString &t)
+QString DeclarativeClipboard::text() const
 {
-    if (m_text == t) return;
-    m_text = t; emit textChanged();
-    if (auto cb = QGuiApplication::clipboard()) {
-        cb->setText(t);
-    }
-    const bool h = !t.isEmpty();
-    if (m_hasText != h) {
-        m_hasText = h;
-        emit hasTextChanged();
-    }
+    return QGuiApplication::clipboard()->text();
 }
 
-bool DeclarativeClipboard::hasText() const {
-    return m_hasText;
+void DeclarativeClipboard::setText(const QString &text)
+{
+    if (text.isEmpty())
+        QGuiApplication::clipboard()->clear();
+    else
+        QGuiApplication::clipboard()->setText(text);
+}
+
+bool DeclarativeClipboard::hasText() const
+{
+    return !text().isEmpty();
+}
+
+// Read only when asked, the content can come from another process.
+void DeclarativeClipboard::onDataChanged()
+{
+    emit textChanged();
+    emit hasTextChanged();
 }

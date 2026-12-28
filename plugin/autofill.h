@@ -3,16 +3,23 @@
 #ifndef SAILFISH_SILICA_PLUGIN_AUTOFILL_H
 #define SAILFISH_SILICA_PLUGIN_AUTOFILL_H
 
-#include <QObject>
-#include <QStringList>
 #include <QBasicTimer>
+#include <QMetaProperty>
+#include <QObject>
+#include <QPointer>
+#include <QQmlParserStatus>
+#include <QQuickItem>
+#include <QSharedPointer>
+#include <QStringList>
 #include <qqml.h>
 
-class QQuickItem;
+class AutoFillDatabase;
 
-class AutoFill : public QObject
+// Remembers what was entered in a text field and suggests it again.
+class AutoFill : public QObject, public QQmlParserStatus
 {
     Q_OBJECT
+    Q_INTERFACES(QQmlParserStatus)
     Q_PROPERTY(QString key READ key WRITE setKey NOTIFY keyChanged)
     Q_PROPERTY(QString partialText READ partialText WRITE setPartialText NOTIFY partialTextChanged)
     Q_PROPERTY(int maximumSuggestions READ maximumSuggestions WRITE setMaximumSuggestions NOTIFY maximumSuggestionsChanged)
@@ -21,6 +28,7 @@ class AutoFill : public QObject
     Q_PROPERTY(QQuickItem* inputItem READ inputItem WRITE setInputItem NOTIFY inputItemChanged)
 public:
     explicit AutoFill(QObject *parent = nullptr);
+    ~AutoFill() override;
 
     QString key() const;
     void setKey(const QString &k);
@@ -44,6 +52,11 @@ public:
     Q_INVOKABLE void remove(const QString &suggestion);
     Q_INVOKABLE void save();
 
+    void classBegin() override;
+    void componentComplete() override;
+
+    bool eventFilter(QObject *object, QEvent *event) override;
+
     static AutoFill *qmlAttachedProperties(QObject *object);
 
 Q_SIGNALS:
@@ -55,22 +68,40 @@ Q_SIGNALS:
     void inputItemChanged();
     void suggestionRemoved(const QString &suggestion);
 
+protected:
+    void timerEvent(QTimerEvent *event) override;
+
+private Q_SLOTS:
+    void sourceTextChanged();
+
 private:
-    void scheduleRecompute();
-    void recomputeSuggestions();
-    void load();
-    void persist();
+    void findSource();
+    void findInputItem();
+    void changeInputItem(QQuickItem *item);
+    void changePartialText(const QString &text);
+    void changeSuggestions(const QStringList &suggestions);
+    void removeSuggestion(const QString &suggestion);
+    void updateSuggestions();
+    void scheduleUpdate(int delay = 200);
+    void updateInputMethod();
 
-    void timerEvent(QTimerEvent *ev) override;
-
+    QSharedPointer<AutoFillDatabase> m_database;
     QString m_key;
-    QString m_partial;
-    int m_max = 10;
-    bool m_canRemove = true;
+    QString m_partialText;
+    QString m_savedText;
     QStringList m_suggestions;
-    QQuickItem *m_input = nullptr;
-    bool m_partialExplicit = false;
-    QBasicTimer m_debounce;
+    QPointer<QQuickItem> m_inputItem;
+    QPointer<QQuickItem> m_source;
+    QMetaProperty m_textProperty;
+    QBasicTimer m_updateTimer;
+    int m_maximumSuggestions = 10;
+    bool m_complete = true;
+    bool m_canRemove = true;
+    bool m_loaded = false;
+    // Set once the property was given from outside
+    bool m_ownPartialText = false;
+    bool m_ownSuggestions = false;
+    bool m_ownInputItem = false;
 };
 
 QML_DECLARE_TYPEINFO(AutoFill, QML_HAS_ATTACHED_PROPERTIES)

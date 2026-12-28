@@ -3,9 +3,10 @@
 #ifndef SAILFISH_SILICA_PLUGIN_WALLPAPERWINDOW_H
 #define SAILFISH_SILICA_PLUGIN_WALLPAPERWINDOW_H
 
+#include <QPointer>
 #include <QQuickWindow>
-#include <QEvent>
 
+// The window with an application's own wallpaper, below its main window.
 class WallpaperWindow : public QQuickWindow
 {
     Q_OBJECT
@@ -15,7 +16,7 @@ class WallpaperWindow : public QQuickWindow
     Q_PROPERTY(qreal windowHeight READ windowHeight WRITE setWindowHeight NOTIFY windowHeightChanged)
 
 public:
-    explicit WallpaperWindow(QQuickWindow *parent = nullptr);
+    explicit WallpaperWindow(QWindow *parent = nullptr);
 
     bool windowVisible() const { return m_windowVisible; }
     void setWindowVisible(bool visible);
@@ -36,14 +37,13 @@ protected:
     bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
-private slots:
-    void updateGeometry();
-
 private:
-    void syncWithParent();
+    void scheduleUpdate();
+    void updateVisible();
 
-    bool m_windowVisible = true;
-    QQuickWindow *m_parentWindow = nullptr;
+    QPointer<QQuickWindow> m_parentWindow;
+    bool m_windowVisible = false;
+    bool m_updateScheduled = false;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_WALLPAPERWINDOW_H

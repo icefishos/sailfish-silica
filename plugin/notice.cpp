@@ -8,7 +8,7 @@ Notice::Notice(QObject *parent)
 {
 }
 
-void Notice::setAnchor(Anchor anchor)
+void Notice::setAnchor(Anchors anchor)
 {
     if (m_anchor != anchor) {
         m_anchor = anchor;
@@ -18,7 +18,7 @@ void Notice::setAnchor(Anchor anchor)
 
 void Notice::setHorizontalOffset(qreal offset)
 {
-    if (!qFuzzyCompare(m_horizontalOffset, offset)) {
+    if (m_horizontalOffset != offset) {
         m_horizontalOffset = offset;
         emit horizontalOffsetChanged();
     }
@@ -26,7 +26,7 @@ void Notice::setHorizontalOffset(qreal offset)
 
 void Notice::setVerticalOffset(qreal offset)
 {
-    if (!qFuzzyCompare(m_verticalOffset, offset)) {
+    if (m_verticalOffset != offset) {
         m_verticalOffset = offset;
         emit verticalOffsetChanged();
     }

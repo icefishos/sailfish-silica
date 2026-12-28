@@ -1,64 +1,47 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "notices.h"
-#include <QCoreApplication>
 
-Notices *Notices::s_instance = nullptr;
+#include <QCoreApplication>
+#include <QTimerEvent>
+
+static Notices *s_instance = nullptr;
 
 Notices::Notices(QObject *parent)
     : QObject(parent)
 {
-    connect(&m_timer, &QTimer::timeout, this, &Notices::onTimerTimeout);
     s_instance = this;
 }
 
 Notices *Notices::instance()
 {
-    if (!s_instance) {
+    if (!s_instance)
         s_instance = new Notices(QCoreApplication::instance());
-    }
     return s_instance;
 }
 
-void Notices::show(const QString &text, int duration, Notice::Anchor anchor, 
-                   qreal hOffset, qreal vOffset)
+void Notices::show(const QString &text, int duration, int anchor, qreal horizontalOffset, qreal verticalOffset)
 {
-    NoticeData notice;
-    notice.setText(text);
-    notice.setDuration(duration);
-    notice.setAnchor(anchor);
-    notice.setHorizontalOffset(hOffset);
-    notice.setVerticalOffset(vOffset);
-    notice.setEmpty(false);
-
-    scheduleNotice(notice);
+    m_currentNotice.text = text;
+    m_currentNotice.duration = duration;
+    m_currentNotice.anchor = anchor;
+    m_currentNotice.horizontalOffset = horizontalOffset;
+    m_currentNotice.verticalOffset = verticalOffset;
+    m_timer.start(duration, this);
+    emit currentNoticeChanged();
 }
 
 void Notices::_dismissCurrent()
 {
-    if (!m_currentNotice.empty()) {
-        m_timer.stop();
-        m_currentNotice.setEmpty(true);
-        emit currentNoticeChanged();
-    }
-}
-
-void Notices::onTimerTimeout()
-{
-    _dismissCurrent();
-}
-
-void Notices::scheduleNotice(const NoticeData &notice)
-{
-    // Stop any existing timer
     m_timer.stop();
-
-    // Set the new notice
-    m_currentNotice = notice;
+    m_currentNotice = NoticeData();
     emit currentNoticeChanged();
+}
 
-    // Start timer for auto-dismiss
-    if (notice.duration() > 0) {
-        m_timer.start(notice.duration());
-    }
+void Notices::timerEvent(QTimerEvent *event)
+{
+    if (event->timerId() == m_timer.timerId())
+        _dismissCurrent();
+    else
+        QObject::timerEvent(event);
 }

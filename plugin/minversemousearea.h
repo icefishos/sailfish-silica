@@ -3,9 +3,13 @@
 #ifndef SAILFISH_SILICA_PLUGIN_MINVERSEMOUSEAREA_H
 #define SAILFISH_SILICA_PLUGIN_MINVERSEMOUSEAREA_H
 
-#include <QQuickItem>
+#include <QHash>
 #include <QPointF>
+#include <QPointer>
+#include <QQuickItem>
+#include <QTouchEvent>
 
+// Reports presses and clicks outside of its area. With stealPress nobody else gets them.
 class MInverseMouseArea : public QQuickItem
 {
     Q_OBJECT
@@ -22,27 +26,33 @@ public:
 
     Q_INVOKABLE void cancelTouch();
 
+    bool eventFilter(QObject *object, QEvent *event) override;
+
 Q_SIGNALS:
-    void pressedOutside(qreal x, qreal y);
-    void clickedOutside(qreal x, qreal y);
+    void pressedOutside(int mouseX, int mouseY);
+    void clickedOutside(int mouseX, int mouseY);
     void enabledChanged();
     void stealPressChanged();
 
 protected:
-    void itemChange(ItemChange change, const ItemChangeData &value) override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
 
 private:
-    void installEventFilter();
-    void removeEventFilter();
-    bool eventFilter(QObject *obj, QEvent *event);
-    bool isPointOutside(const QPointF &pos) const;
+    void reset();
+    bool handleTouch(QTouchEvent *event);
+    bool isOutside(const QPointF &scenePosition) const;
+    bool isCoveredByWindow(const QTouchEvent *event) const;
+    void passOnOtherPoints(const QTouchEvent *event);
 
+    QPointer<QQuickWindow> m_window;
+    QHash<int, QPointF> m_points;   // Fingers that went down outside, and where
+    QPointF m_pressPosition;
     bool m_enabled = true;
     bool m_stealPress = false;
-    QQuickWindow *m_window = nullptr;
-    QPointF m_pressPos;
     bool m_pressed = false;
-    bool m_blockRecursion = false;
+    bool m_stealing = false;
+    bool m_ignoring = false;
+    bool m_sending = false;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_MINVERSEMOUSEAREA_H

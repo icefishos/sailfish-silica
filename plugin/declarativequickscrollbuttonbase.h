@@ -3,11 +3,13 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVEQUICKSCROLLBUTTONBASE_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVEQUICKSCROLLBUTTONBASE_H
 
+#include <QPointer>
 #include <QQuickItem>
-#include <QPointF>
-#include <silicaitem.h>
+#include <QQuickWindow>
+#include <silicacontrol.h>
 
-class DeclarativeQuickScrollButtonBase : public Silica::Item
+// A button on top of a flickable. It only watches the presses, so flicking still works there.
+class DeclarativeQuickScrollButtonBase : public Silica::Control
 {
     Q_OBJECT
     Q_PROPERTY(bool pressed READ pressed NOTIFY pressedChanged)
@@ -15,9 +17,10 @@ class DeclarativeQuickScrollButtonBase : public Silica::Item
 
 public:
     explicit DeclarativeQuickScrollButtonBase(QQuickItem *parent = nullptr);
+    ~DeclarativeQuickScrollButtonBase() override;
 
     bool pressed() const { return m_pressed; }
-    QQuickItem* flickable() const { return m_flickable; }
+    QQuickItem *flickable() const { return m_flickable; }
     void setFlickable(QQuickItem *flickable);
 
 Q_SIGNALS:
@@ -26,23 +29,26 @@ Q_SIGNALS:
     void clicked();
 
 protected:
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void touchEvent(QTouchEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override { event->accept(); }
+    void touchEvent(QTouchEvent *event) override { event->accept(); }
 
 private:
-    void handlePress(const QPointF &pos);
-    void handleMove(const QPointF &pos);
-    void handleRelease();
-    bool isWithinTolerance(const QPointF &pos);
+    void updateWindow();
+    void updateEnabled();
+    void findPress(QTouchEvent *event);
+    void press(const QPointF &position);
+    void move(const QPointF &position);
+    void release(const QPointF &position);
+    void cancel();
+    void setPressed(bool pressed);
 
-    bool m_pressed = false;
-    QQuickItem *m_flickable = nullptr;
-    QPointF m_pressPos;
-    QPointF m_lastPos;
+    QPointer<QQuickItem> m_flickable;
+    QPointer<QQuickWindow> m_window;
+    QPointF m_pressPosition;
+    int m_touchId = -1;
     bool m_tracking = false;
-    static constexpr qreal CLICK_TOLERANCE = 10.0;
+    bool m_pressed = false;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEQUICKSCROLLBUTTONBASE_H

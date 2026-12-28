@@ -4,12 +4,11 @@
 #define SAILFISH_SILICA_PLUGIN_NOTICE_H
 
 #include <QObject>
-#include <QPointF>
 
 class Notice : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(Anchor anchor READ anchor WRITE setAnchor NOTIFY anchorChanged)
+    Q_PROPERTY(Anchors anchor READ anchor WRITE setAnchor NOTIFY anchorChanged)
     Q_PROPERTY(qreal horizontalOffset READ horizontalOffset WRITE setHorizontalOffset NOTIFY horizontalOffsetChanged)
     Q_PROPERTY(qreal verticalOffset READ verticalOffset WRITE setVerticalOffset NOTIFY verticalOffsetChanged)
     Q_PROPERTY(int duration READ duration WRITE setDuration NOTIFY durationChanged)
@@ -25,6 +24,7 @@ public:
     };
     Q_ENUM(Anchor)
     Q_DECLARE_FLAGS(Anchors, Anchor)
+    Q_FLAG(Anchors)
 
     enum Duration {
         Short = 3000,
@@ -34,8 +34,8 @@ public:
 
     explicit Notice(QObject *parent = nullptr);
 
-    Anchor anchor() const { return m_anchor; }
-    void setAnchor(Anchor anchor);
+    Anchors anchor() const { return m_anchor; }
+    void setAnchor(Anchors anchor);
     qreal horizontalOffset() const { return m_horizontalOffset; }
     void setHorizontalOffset(qreal offset);
     qreal verticalOffset() const { return m_verticalOffset; }
@@ -55,10 +55,10 @@ Q_SIGNALS:
     void textChanged();
 
 private:
-    Anchor m_anchor = Center;
+    Anchors m_anchor = Bottom;
     qreal m_horizontalOffset = 0.0;
     qreal m_verticalOffset = 0.0;
-    int m_duration = Short;
+    int m_duration = Long;
     QString m_text;
 };
 

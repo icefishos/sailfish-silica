@@ -3,9 +3,12 @@
 #ifndef SAILFISH_SILICA_PLUGIN_ROUNDEDWINDOWCORNERS_H
 #define SAILFISH_SILICA_PLUGIN_ROUNDEDWINDOWCORNERS_H
 
+#include <QOpenGLBuffer>
+#include <QOpenGLShaderProgram>
 #include <QQuickItem>
-#include <QSGNode>
+#include <QRectF>
 
+// Makes the corners of its area transparent in the finished window.
 class RoundedWindowCorners : public QQuickItem
 {
     Q_OBJECT
@@ -14,13 +17,16 @@ class RoundedWindowCorners : public QQuickItem
 
 public:
     enum Corner {
+        None = 0x00,
         TopLeft = 0x01,
         TopRight = 0x02,
         BottomRight = 0x04,
-        BottomLeft = 0x08
+        BottomLeft = 0x08,
+        All = 0x0f
     };
     Q_ENUM(Corner)
     Q_DECLARE_FLAGS(Corners, Corner)
+    Q_FLAG(Corners)
 
     explicit RoundedWindowCorners(QQuickItem *parent = nullptr);
 
@@ -35,13 +41,32 @@ Q_SIGNALS:
 
 protected:
     void itemChange(ItemChange change, const ItemChangeData &value) override;
+    void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
+    void releaseResources() override;
+
+private Q_SLOTS:
+    void invalidateSceneGraph();
 
 private:
-    void updateWindowAssociation();
+    void render();
+    bool createProgram();
+    void uploadVertices();
 
-    qreal m_radius = 0.0;
-    Corners m_corners = Corners(TopLeft | TopRight | BottomRight | BottomLeft);
+    qreal m_radius = 0;
+    Corners m_corners = All;
+
+    // Used by the render thread only
+    QOpenGLShaderProgram *m_program = nullptr;
+    QOpenGLBuffer *m_buffer = nullptr;
+    QRectF m_renderRect;
+    qreal m_renderRadius = 0;
+    Corners m_renderCorners = All;
+    QSize m_renderSize;
+    int m_vertexCount = 0;
+    int m_positionLocation = -1;
+    int m_edgeLocation = -1;
+    bool m_dirty = true;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(RoundedWindowCorners::Corners)

@@ -3,65 +3,64 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVECOVER_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVECOVER_H
 
-#include <QObject>
-#include <QQuickItem>
-#include <QSize>
-#include <QJSValue>
+#include <silicacontrol.h>
 
 class DeclarativeCoverActionArea;
 
-class DeclarativeCover : public QQuickItem
+class DeclarativeCover : public Silica::Control
 {
     Q_OBJECT
-    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(DeclarativeCover::Status status READ status NOTIFY statusChanged)
     Q_PROPERTY(bool allowResize READ allowResize WRITE setAllowResize NOTIFY allowResizeChanged)
-    Q_PROPERTY(QSize size READ size NOTIFY sizeChanged)
+    Q_PROPERTY(DeclarativeCover::Size size READ size NOTIFY sizeChanged)
     Q_PROPERTY(bool transparent READ transparent WRITE setTransparent NOTIFY transparentChanged)
-    Q_PROPERTY(DeclarativeCoverActionArea* coverActionArea READ coverActionArea CONSTANT)
-    Q_PROPERTY(QQuickWindow* applicationWindow READ applicationWindow WRITE setApplicationWindow NOTIFY applicationWindowChanged)
+    Q_PROPERTY(QQuickItem *coverActionArea READ coverActionArea CONSTANT)
 
 public:
     enum Status {
-        Active,
         Inactive,
-        Updating,
-        Deactivating,
-        Activating
+        Activating,
+        Active,
+        Deactivating
     };
     Q_ENUM(Status)
 
+    enum Size {
+        Small,
+        Large
+    };
+    Q_ENUM(Size)
+
     explicit DeclarativeCover(QQuickItem *parent = nullptr);
 
-    QString status() const { return m_status; }
+    Status status() const { return m_status; }
     bool allowResize() const { return m_allowResize; }
     void setAllowResize(bool allow);
-    QSize size() const { return m_size; }
+    Size size() const { return m_size; }
+    void setSize(Size size, qreal width, qreal height);
     bool transparent() const { return m_transparent; }
     void setTransparent(bool transparent);
-    DeclarativeCoverActionArea* coverActionArea() const { return m_actionArea; }
-    QQuickWindow* applicationWindow() const { return m_applicationWindow; }
-    void setApplicationWindow(QQuickWindow *window);
+    QQuickItem *coverActionArea() const;
 
-    Q_INVOKABLE void tryResize(int width, int height, bool allowResize = false);
+    Q_INVOKABLE void tryResize(bool allowResize, qreal w, qreal h);
 
 Q_SIGNALS:
     void statusChanged();
     void allowResizeChanged();
     void sizeChanged();
     void transparentChanged();
-    void requestResize(int width, int height);
+    void requestResize(qreal w, qreal h);
     void applicationWindowChanged();
 
-private:
-    void updateStatus();
-    void updateSize();
+private Q_SLOTS:
+    void setStatus(int status);
 
-    QString m_status;
+private:
+    Status m_status = Inactive;
+    Size m_size = Large;
     bool m_allowResize = false;
-    QSize m_size;
     bool m_transparent = false;
-    DeclarativeCoverActionArea *m_actionArea = nullptr;
-    QQuickWindow *m_applicationWindow = nullptr;
+    DeclarativeCoverActionArea *m_actionArea;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVECOVER_H

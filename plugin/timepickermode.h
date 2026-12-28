@@ -11,8 +11,8 @@ class TimePickerMode : public QObject
 
 public:
     enum Mode {
-        Hours = 0,
-        Minutes = 1
+        HoursAndMinutes,
+        MinutesAndSeconds
     };
     Q_ENUM(Mode)
 

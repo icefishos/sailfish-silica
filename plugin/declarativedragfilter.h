@@ -3,10 +3,15 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVEDRAGFILTER_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVEDRAGFILTER_H
 
-#include <QQuickItem>
 #include <QEvent>
 #include <QPointF>
+#include <QPointer>
+#include <QQuickItem>
 
+class DeclarativeWindow;
+
+// Tells a pressed item when the finger has gone too far for a click, or is where swipes from
+// the edge of the screen begin.
 class DeclarativeDragFilter : public QObject
 {
     Q_OBJECT
@@ -16,6 +21,7 @@ class DeclarativeDragFilter : public QObject
 
 public:
     explicit DeclarativeDragFilter(QObject *parent = nullptr);
+    ~DeclarativeDragFilter() override;
 
     bool canceled() const { return m_canceled; }
     qreal screenMargin() const { return m_screenMargin; }
@@ -38,18 +44,15 @@ protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
 
 private:
-    void resetState();
-    bool isInScreenMargin(const QPointF &pos);
-    bool exceedsDragThreshold(const QPointF &currentPos);
+    void setCanceled(bool canceled);
+    bool isInScreenMargin(const QPointF &position) const;
+    bool isDrag(const QPointF &position) const;
 
-    bool m_canceled = false;
-    qreal m_screenMargin = 0.0;
+    QPointer<DeclarativeWindow> m_window;
+    QPointF m_pressPosition;
+    qreal m_screenMargin = 0;
     Qt::Orientations m_orientations = Qt::Horizontal | Qt::Vertical;
-    QPointF m_pressPos;
-    QQuickItem *m_targetItem = nullptr;
-    QQuickWindow *m_window = nullptr;
-    bool m_tracking = false;
-    static constexpr qreal DRAG_THRESHOLD = 10.0; // Platform drag threshold
+    bool m_canceled = false;
 };
 
 QML_DECLARE_TYPEINFO(DeclarativeDragFilter, QML_HAS_ATTACHED_PROPERTIES)

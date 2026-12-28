@@ -5,6 +5,7 @@
 
 #include <QQuickItem>
 
+// The space at the bottom of a cover where the home screen draws the action buttons.
 class DeclarativeCoverActionArea : public QQuickItem
 {
     Q_OBJECT
@@ -12,12 +13,8 @@ class DeclarativeCoverActionArea : public QQuickItem
 public:
     explicit DeclarativeCoverActionArea(QQuickItem *parent = nullptr);
 
-protected:
-    void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
-    void componentComplete() override;
-
-private:
-    void updateLayout();
+private Q_SLOTS:
+    void updateGeometry();
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVECOVERACTIONAREA_H

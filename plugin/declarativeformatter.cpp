@@ -1,246 +1,431 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativeformatter.h"
+#include "logging.h"
+
+#include <MDConfItem>
+
+#include <QChar>
 #include <QLocale>
-#include <QCoreApplication>
 #include <QTranslator>
-#include <QTextCodec>
-#include <QRegularExpression>
-#include <QStandardPaths>
-#include <QDir>
+
+namespace {
+
+const char *const weekdays[] = {
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+};
+
+const char *const months[] = {
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december"
+};
+
+// Null when the catalogue has no such text.
+QString translated(const QByteArray &id)
+{
+    const QString text = qtTrId(id);
+    return text == QLatin1String(id) ? QString() : text;
+}
+
+QString capitalized(QString text)
+{
+    if (!text.isEmpty())
+        text[0] = text.at(0).toUpper();
+    return text;
+}
+
+QString weekdayName(const QDate &date)
+{
+    const int day = date.dayOfWeek();
+    const QString name = translated(QByteArray("sailfishsilica-weekday_") + weekdays[day - 1] + "_standalone");
+    return name.isNull() ? QLocale().dayName(day) : name;
+}
+
+QString capitalizedWeekdayName(const QDate &date)
+{
+    const int day = date.dayOfWeek();
+    const QString name = translated(QByteArray("sailfishsilica-weekday_") + weekdays[day - 1]
+                                    + "_standalone_capitalized");
+    return name.isNull() ? capitalized(QLocale().dayName(day)) : name;
+}
+
+QString monthName(const QDate &date, const char *variant, QLocale::FormatType format)
+{
+    const QString name = translated(QByteArray("sailfishsilica-monthname_") + months[date.month() - 1]
+                                    + "_standalone" + variant);
+    return name.isNull() ? QLocale().monthName(date.month(), format) : name;
+}
+
+// "cccc" stands for the name of the weekday on its own, which Qt's patterns lack.
+QString formatPattern(const QDate &date, const QString &pattern)
+{
+    return QLocale().toString(date, pattern).replace(QLatin1String("cccc"), weekdayName(date));
+}
+
+QString dateFull(const QDate &date)
+{
+    const QString pattern = translated("sailfishsilica-date_format_full");
+    return pattern.isNull() ? QLocale().toString(date, QLocale::LongFormat) : formatPattern(date, pattern);
+}
+
+QString dateFullWithoutYear(const QDate &date)
+{
+    //: Date pattern with the weekday, day and month. "cccc" is the standalone name of the weekday.
+    //% "cccc, d MMMM"
+    return formatPattern(date, qtTrId("sailfishsilica-date_format_full_without_year"));
+}
+
+QString dateMedium(const QDate &date)
+{
+    //: Date pattern with a short month name
+    //% "d MMM yyyy"
+    return QLocale().toString(date, qtTrId("sailfishsilica-date_format_medium"));
+}
+
+QString dateMediumWithoutYear(const QDate &date)
+{
+    const QLocale locale;
+    //: Day and month. %1 is the day, %2 the number of the month and %3 its short name: use one of the two.
+    //% "%1 %3"
+    const QString format = qtTrId("sailfishsilica-formatShortDate");
+    const QString day = locale.toString(date, QStringLiteral("d"));
+    return format.contains(QLatin1String("%2"))
+            ? format.arg(day, locale.toString(date, QStringLiteral("M")))
+            : format.arg(day).arg(locale.toString(date, QStringLiteral("MMM")));
+}
+
+QString timeShort(const QTime &time, bool twentyFourHours)
+{
+    const QString pattern = translated(twentyFourHours ? "sailfishsilica-time_format_short_24h"
+                                                       : "sailfishsilica-time_format_short_12h");
+    return pattern.isNull() ? QLocale().toString(time, QLocale::ShortFormat)
+                            : QLocale().toString(time, pattern);
+}
+
+QString timeValue(const QTime &time, bool twentyFourHours)
+{
+    QString pattern = translated(twentyFourHours ? "sailfishsilica-time_value_twentyfour_hours"
+                                                 : "sailfishsilica-time_value_twelve_hours");
+    if (pattern.isNull())
+        pattern = twentyFourHours ? QStringLiteral("HH:mm") : QStringLiteral("h:mm AP");
+    return QLocale().toString(time, pattern);
+}
+
+QString timepoint(const QString &time, const QString &day)
+{
+    //: A point in time: %1 is the time, %2 the date or the day
+    //% "%1, %2"
+    return qtTrId("sailfishsilica-formatTimepoint").arg(time, day);
+}
+
+QString yesterday()
+{
+    //% "Yesterday"
+    return qtTrId("sailfishsilica-yesterday");
+}
+
+// Started months count as full ones.
+int monthsBetween(QDate from, const QDate &to)
+{
+    int count = 0;
+    const int years = to.year() - from.year();
+    if (years > 1) {
+        from = from.addYears(years - 1);
+        count = 12 * (years - 1);
+    }
+    while (from < to) {
+        from = from.addMonths(1);
+        ++count;
+    }
+    return count;
+}
+
+QString timeElapsed(const QDateTime &dateTime, bool brief)
+{
+    const QDateTime now = QDateTime::currentDateTime();
+    const qint64 minutes = dateTime.secsTo(now) / 60;
+    const bool future = minutes < 0;
+    const int distance = int(qMin<qint64>(qAbs(minutes), 1440));
+
+    if (distance == 0) {
+        //% "Just now"
+        return qtTrId("sailfishsilica-now");
+    }
+
+    QByteArray id;
+    int count;
+    if (distance < 60) {
+        id = "minutes";
+        count = distance;
+    } else if (distance < 1440) {
+        id = "hours";
+        count = distance / 60;
+    } else {
+        id = "days";
+        count = int(qAbs(dateTime.date().daysTo(now.date())));
+        if (count > 27) {
+            id = "months";
+            count = future ? monthsBetween(now.date(), dateTime.date())
+                           : monthsBetween(dateTime.date(), now.date());
+        }
+    }
+
+    id.prepend("sailfishsilica-");
+    if (future)
+        id.append("-future");
+    if (brief)
+        id.append("-short");
+    return qtTrId(id, count);
+}
+
+}
 
 DeclarativeFormatter::DeclarativeFormatter(QObject *parent)
     : QObject(parent)
+    , m_timeFormat(new MDConfItem(QStringLiteral("/sailfish/i18n/lc_timeformat24h"), this))
 {
-    // Initialize list separator from locale
-    QLocale locale;
-    m_listSeparator = ", "; // Simple list separator
 }
 
 QString DeclarativeFormatter::listSeparator() const
 {
-    return m_listSeparator;
+    switch (QLocale().script()) {
+    case QLocale::SimplifiedHanScript:
+    case QLocale::TraditionalHanScript:
+        return QString(QChar(0x3001));
+    case QLocale::ArabicScript:
+        return QString(QChar(0x060c)) + QLatin1Char(' ');
+    default:
+        return QStringLiteral(", ");
+    }
+}
+
+bool DeclarativeFormatter::isTwentyFourHours() const
+{
+    return m_timeFormat->value(QStringLiteral("24")).toString() == QLatin1String("24");
 }
 
 QString DeclarativeFormatter::formatDate(const QDateTime &dateTime, FormatType formatType)
 {
-    QLocale locale;
+    if (!dateTime.isValid())
+        return QString();
+
+    const QDate date = dateTime.date();
+    const QTime time = dateTime.time();
 
     switch (formatType) {
-        case Timepoint:
-            return locale.toString(dateTime.time(), QLocale::ShortFormat);
-        case DateFull:
-            return locale.toString(dateTime.date(), QLocale::LongFormat);
-        case DateMediumWithoutYear:
-            return locale.toString(dateTime.date(), "MMM d");
-        case TimeElapsed:
-        case TimepointRelative:
-            return formatRelativeTime(dateTime);
-        default:
-            return locale.toString(dateTime, QLocale::ShortFormat);
+    case Timepoint:
+        return timepoint(timeShort(time, isTwentyFourHours()), QLocale().toString(date, QLocale::ShortFormat));
+    case TimepointRelativeCurrentDay:
+        qWarning("Formatter.TimepointRelativeCurrentDay is deprecated (27.1.2022), use TimepointRelative instead.");
+        Q_FALLTHROUGH();
+    case TimepointRelative:
+    case TimepointSectionRelative:
+    case TimepointSectionHistorical:
+        return formatRelativeDate(dateTime, formatType);
+    case TimepointRelativeCurrentDayDetailed:
+        qWarning("Formatter.TimepointRelativeCurrentDayDetailed is deprecated (27.1.2022)");
+        return formatRelativeDate(dateTime, formatType);
+    case WeekdayNameStandalone:
+        return weekdayName(date);
+    case DurationElapsed:
+    case TimeElapsed:
+        return timeElapsed(dateTime, false);
+    case DurationElapsedShort:
+    case TimeElapsedShort:
+        return timeElapsed(dateTime, true);
+    case TimeValueTwelveHours:
+        return timeValue(time, false);
+    case TimeValueTwentyFourHours:
+        return timeValue(time, true);
+    case TimeValue:
+        return timeValue(time, isTwentyFourHours());
+    case DateFull:
+        return dateFull(date);
+    case DateLong:
+        //: Date pattern with the full month name
+        //% "d MMMM yyyy"
+        return formatPattern(date, qtTrId("sailfishsilica-date_format_long"));
+    case MonthNameStandalone:
+        return monthName(date, "", QLocale::LongFormat);
+    case MonthNameStandaloneShort:
+        return monthName(date, "_short", QLocale::ShortFormat);
+    case DateMedium:
+        return dateMedium(date);
+    case DateMediumWithoutYear:
+        return dateMediumWithoutYear(date);
+    case DateFullWithoutYear:
+        return dateFullWithoutYear(date);
+    }
+    return QString();
+}
+
+QString DeclarativeFormatter::formatRelativeDate(const QDateTime &dateTime, FormatType formatType)
+{
+    const QDate date = dateTime.date();
+    const qint64 age = date.daysTo(QDate::currentDate());
+    const bool section = formatType == TimepointSectionRelative || formatType == TimepointSectionHistorical;
+
+    if (age == 0)
+        return section ? QString() : timeShort(dateTime.time(), isTwentyFourHours());
+
+    // Every day to come goes by its weekday, however far it is.
+    if (age < 7) {
+        const QString day = age == 1 ? yesterday() : capitalizedWeekdayName(date);
+        return formatType == TimepointRelativeCurrentDayDetailed
+                ? timepoint(timeShort(dateTime.time(), isTwentyFourHours()), day) : day;
+    }
+
+    const bool lastYear = age >= 365;
+    switch (formatType) {
+    case TimepointSectionRelative:
+        return capitalized(lastYear ? dateFull(date) : dateFullWithoutYear(date));
+    case TimepointSectionHistorical:
+        return lastYear ? QLocale().toString(date, QStringLiteral("yyyy"))
+                        : capitalized(monthName(date, "_capitalized", QLocale::LongFormat));
+    case TimepointRelativeCurrentDayDetailed:
+        return lastYear ? QLocale().toString(date, QStringLiteral("yyyy")) : dateMediumWithoutYear(date);
+    default:
+        return lastYear ? dateMedium(date) : dateMediumWithoutYear(date);
     }
 }
 
 QString DeclarativeFormatter::formatArticle(ArticleType articleType)
 {
-    // This would typically use translation catalogs
     switch (articleType) {
-        case ArticleDefinite:
-            return QCoreApplication::translate("Formatter", "the");
-        case ArticleIndefinite:
-            return QCoreApplication::translate("Formatter", "a");
-        default:
-            return QString();
+    case AnteMeridiemIndicator:
+        return QLocale().amText();
+    case PostMeridiemIndicator:
+        return QLocale().pmText();
     }
+    return QString();
 }
 
 QString DeclarativeFormatter::formatDuration(int seconds, DurationType formatType)
 {
-    return formatDurationInternal(seconds, formatType);
+    const int hours = seconds / 3600;
+    const bool brief = formatType == DurationShort || (formatType == DurationAuto && hours == 0);
+
+    QString pattern = translated(brief ? "sailfishsilica-duration_short_format"
+                                       : "sailfishsilica-duration_long_format");
+    if (pattern.isNull())
+        pattern = brief ? QStringLiteral("m:ss") : QStringLiteral("h:mm:ss");
+
+    // QTime stops at 24 hours, so the hours are filled in separately.
+    int width = 0;
+    if (pattern.contains(QLatin1String("hh"), Qt::CaseInsensitive)) {
+        pattern.replace(QLatin1String("hh"), QLatin1String("%1"), Qt::CaseInsensitive);
+        width = 2;
+    } else {
+        pattern.replace(QLatin1String("h"), QLatin1String("%1"), Qt::CaseInsensitive);
+    }
+
+    const QLocale locale;
+    QString text = locale.toString(QTime(0, 0).addSecs(seconds % 3600), pattern);
+    if (text.contains(QLatin1String("%1"))) {
+        QString count = locale.toString(hours);
+        while (count.length() < width)
+            count.prepend(locale.zeroDigit());
+        text.replace(QLatin1String("%1"), count);
+    }
+    return text;
 }
 
 QString DeclarativeFormatter::formatFileSize(qint64 bytes, int precision)
 {
-    return formatFileSizeInternal(bytes, precision);
+    if (bytes < 0)
+        return QString::number(bytes);
+    if (precision < 0)
+        precision = 1;
+
+    if (bytes < 100) {
+        //% "%n B"
+        return qtTrId("sailfishsilica-bytes", int(bytes));
+    }
+
+    // A unit ends where one decimal would round up to 100 kB, 1000 MB or 1000 GB.
+    const char *id;
+    double unit;
+    if (bytes <= Q_INT64_C(102347)) {
+        //% "%1 kB"
+        id = QT_TRID_NOOP("sailfishsilica-kilobytes");
+        unit = 1024.;
+    } else if (bytes <= Q_INT64_C(1048523570)) {
+        //% "%1 MB"
+        id = QT_TRID_NOOP("sailfishsilica-megabytes");
+        unit = 1024. * 1024.;
+    } else if (bytes < Q_INT64_C(1073688136908)) {
+        //% "%1 GB"
+        id = QT_TRID_NOOP("sailfishsilica-gigabytes");
+        unit = 1024. * 1024. * 1024.;
+    } else {
+        //% "%1 TB"
+        id = QT_TRID_NOOP("sailfishsilica-terabytes");
+        unit = 1024. * 1024. * 1024. * 1024.;
+    }
+    return qtTrId(id).arg(QLocale().toString(bytes / unit, 'f', precision));
 }
 
 QString DeclarativeFormatter::formatText(const QString &input, TextFormatType formatType)
 {
-    return formatTextInternal(input, formatType);
+    QString output;
+    for (const QChar c : input) {
+        const ushort u = c.unicode();
+        const bool keep = formatType == PortableFilename
+                ? (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '_' || u == '.'
+                : u < 128;
+        if (keep)
+            output.append(c);
+    }
+    return output;
 }
 
 bool DeclarativeFormatter::_needsSpaceBetweenNames(const QString &first, const QString &second)
 {
-    // Simple heuristic: if both names end with letters, they need a space
-    if (first.isEmpty() || second.isEmpty()) {
+    if (first.isEmpty() || second.isEmpty())
         return false;
-    }
-
-    QChar firstLast = first.at(first.length() - 1);
-    QChar secondFirst = second.at(0);
-
-    return firstLast.isLetter() && secondFirst.isLetter();
+    return first.at(first.length() - 1).script() != QChar::Script_Han
+            || second.at(0).script() != QChar::Script_Han;
 }
 
 QString DeclarativeFormatter::_joinNames(const QString &first, const QString &second)
 {
-    if (first.isEmpty()) {
-        return second;
-    }
-    if (second.isEmpty()) {
-        return first;
-    }
-
-    if (_needsSpaceBetweenNames(first, second)) {
-        return first + " " + second;
-    } else {
-        return first + second;
-    }
+    return _needsSpaceBetweenNames(first, second) ? first + QLatin1Char(' ') + second : first + second;
 }
 
+// Looks the text up in a catalogue of its own, not in the ones the application has installed.
 QString DeclarativeFormatter::trId(const QString &id, const QString &catalog, int n, const QString &localeName)
 {
-    // TODO: Implement proper translator loading
-    Q_UNUSED(catalog)
-    Q_UNUSED(localeName)
-
-    if (n >= 0) {
-        return QCoreApplication::translate("Formatter", id.toUtf8().constData(), nullptr, n);
-    } else {
-        return QCoreApplication::translate("Formatter", id.toUtf8().constData());
+    const QString directory = QStringLiteral("/usr/share/translations/");
+    QTranslator translator;
+    if (!translator.load(localeName.isEmpty() ? QLocale() : QLocale(localeName), catalog,
+                         QStringLiteral("-"), directory)
+            && !translator.load(catalog + QLatin1String("_eng_en"), directory)) {
+        qCDebug(lcSilicaCoreLog) << "No translations for" << catalog << "in" << directory;
+        return id;
     }
+
+    QString text = translator.translate(nullptr, id.toUtf8(), nullptr, n);
+    if (text.isEmpty())
+        return id;
+    if (n != -1) {
+        text.replace(QLatin1String("%n"), QString::number(n));
+        text.replace(QLatin1String("%Ln"), QLocale().toString(n));
+    }
+    return text;
 }
 
 Qt::LayoutDirection DeclarativeFormatter::textDirection(const QString &text)
 {
-    return determineTextDirection(text);
-}
-
-QString DeclarativeFormatter::formatRelativeTime(const QDateTime &dateTime)
-{
-    QDateTime now = QDateTime::currentDateTime();
-    qint64 secondsDiff = dateTime.secsTo(now);
-
-    if (secondsDiff < 60) {
-        return QCoreApplication::translate("Formatter", "just now");
-    } else if (secondsDiff < 3600) {
-        int minutes = secondsDiff / 60;
-        return QCoreApplication::translate("Formatter", "%n minute(s) ago", nullptr, minutes);
-    } else if (secondsDiff < 86400) {
-        int hours = secondsDiff / 3600;
-        return QCoreApplication::translate("Formatter", "%n hour(s) ago", nullptr, hours);
-    } else {
-        int days = secondsDiff / 86400;
-        return QCoreApplication::translate("Formatter", "%n day(s) ago", nullptr, days);
-    }
-}
-
-QString DeclarativeFormatter::formatDurationInternal(int seconds, DurationType formatType)
-{
-    if (formatType == DurationAuto) {
-        if (seconds < 60) {
-            formatType = DurationShort;
-        } else if (seconds < 3600) {
-            formatType = DurationShort;
-        } else {
-            formatType = DurationLong;
-        }
-    }
-
-    if (formatType == DurationShort) {
-        if (seconds < 60) {
-            return QString::number(seconds) + "s";
-        } else if (seconds < 3600) {
-            return QString::number(seconds / 60) + "m";
-        } else {
-            return QString::number(seconds / 3600) + "h";
-        }
-    } else { // DurationLong
-        if (seconds < 60) {
-            return QCoreApplication::translate("Formatter", "%n second(s)", nullptr, seconds);
-        } else if (seconds < 3600) {
-            return QCoreApplication::translate("Formatter", "%n minute(s)", nullptr, seconds / 60);
-        } else {
-            return QCoreApplication::translate("Formatter", "%n hour(s)", nullptr, seconds / 3600);
-        }
-    }
-}
-
-QString DeclarativeFormatter::formatFileSizeInternal(qint64 bytes, int precision)
-{
-    const qint64 KB = 1024;
-    const qint64 MB = KB * 1024;
-    const qint64 GB = MB * 1024;
-
-    QLocale locale;
-
-    if (bytes < KB) {
-        return QCoreApplication::translate("Formatter", "%n byte(s)", nullptr, bytes);
-    } else if (bytes < MB) {
-        double kb = static_cast<double>(bytes) / KB;
-        return locale.toString(kb, 'f', precision) + " kB";
-    } else if (bytes < GB) {
-        double mb = static_cast<double>(bytes) / MB;
-        return locale.toString(mb, 'f', precision) + " MB";
-    } else {
-        double gb = static_cast<double>(bytes) / GB;
-        return locale.toString(gb, 'f', precision) + " GB";
-    }
-}
-
-QString DeclarativeFormatter::formatTextInternal(const QString &input, TextFormatType formatType)
-{
-    switch (formatType) {
-        case Ascii7Bit: {
-            // Convert to ASCII, removing diacritics where possible
-            QString result;
-            for (QChar ch : input) {
-                if (ch.unicode() < 128) {
-                    result.append(ch);
-                } else {
-                    // Simple ASCII approximation
-                    switch (ch.unicode()) {
-                        case 0x00E4: result.append('a'); break; // ä
-                        case 0x00F6: result.append('o'); break; // ö
-                        case 0x00FC: result.append('u'); break; // ü
-                        case 0x00C4: result.append('A'); break; // Ä
-                        case 0x00D6: result.append('O'); break; // Ö
-                        case 0x00DC: result.append('U'); break; // Ü
-                        default: result.append('?'); break;
-                    }
-                }
-            }
-            return result;
-        }
-        case PortableFilename: {
-            // Remove invalid filename characters
-            QString result = input;
-            QRegularExpression invalidChars("[<>:\"/\\|?*]");
-            result.remove(invalidChars);
-            return result;
-        }
+    for (const QChar c : text) {
+        switch (c.direction()) {
+        case QChar::DirL:
+            return Qt::LeftToRight;
+        case QChar::DirR:
+        case QChar::DirAL:
+            return Qt::RightToLeft;
         default:
-            return input;
-    }
-}
-
-Qt::LayoutDirection DeclarativeFormatter::determineTextDirection(const QString &text)
-{
-    // Simple RTL detection for common scripts
-    for (QChar ch : text) {
-        ushort unicode = ch.unicode();
-        if (unicode >= 0x0590 && unicode <= 0x05FF) { // Hebrew
-            return Qt::RightToLeft;
-        }
-        if (unicode >= 0x0600 && unicode <= 0x06FF) { // Arabic
-            return Qt::RightToLeft;
-        }
-        if (unicode >= 0x0750 && unicode <= 0x077F) { // Arabic Supplement
-            return Qt::RightToLeft;
-        }
-        if (unicode >= 0x08A0 && unicode <= 0x08FF) { // Arabic Extended-A
-            return Qt::RightToLeft;
+            break;
         }
     }
-    return Qt::LeftToRight;
+    return QLocale().textDirection();
 }

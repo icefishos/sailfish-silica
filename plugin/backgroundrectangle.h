@@ -6,6 +6,7 @@
 #include <QQuickItem>
 #include <QColor>
 
+// Fills its area without blending.
 class BackgroundRectangle : public QQuickItem
 {
     Q_OBJECT
@@ -13,7 +14,7 @@ class BackgroundRectangle : public QQuickItem
 public:
     explicit BackgroundRectangle(QQuickItem *parent = nullptr);
     QColor color() const { return m_color; }
-    void setColor(const QColor &c);
+    void setColor(const QColor &color);
 
 Q_SIGNALS:
     void colorChanged();

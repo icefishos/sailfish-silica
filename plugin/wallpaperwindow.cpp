@@ -1,115 +1,99 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "wallpaperwindow.h"
-#include <QEvent>
-#include <QResizeEvent>
-#include <QMoveEvent>
-#include <QShowEvent>
-#include <QHideEvent>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QPlatformSurfaceEvent>
+#include <qpa/qplatformnativeinterface.h>
 
-WallpaperWindow::WallpaperWindow(QQuickWindow *parent)
-    : QQuickWindow()
-    , m_windowVisible(true)
-    , m_parentWindow(nullptr)
+WallpaperWindow::WallpaperWindow(QWindow *parent)
+    : QQuickWindow(parent)
 {
-    if (parent) {
-        setParentWindow(parent);
-    }
 }
 
 void WallpaperWindow::setWindowVisible(bool visible)
 {
-    if (m_windowVisible != visible) {
-        m_windowVisible = visible;
-        if (m_parentWindow) {
-            setVisible(m_parentWindow->isVisible() && m_windowVisible);
-        }
-        emit windowVisibleChanged();
-    }
+    if (m_windowVisible == visible)
+        return;
+
+    m_windowVisible = visible;
+    scheduleUpdate();
+    emit windowVisibleChanged();
 }
 
 void WallpaperWindow::setParentWindow(QQuickWindow *window)
 {
-    if (m_parentWindow != window) {
-        if (m_parentWindow) {
-            m_parentWindow->removeEventFilter(this);
-        }
+    if (m_parentWindow == window)
+        return;
 
-        m_parentWindow = window;
-
-        if (m_parentWindow) {
-            m_parentWindow->installEventFilter(this);
-            syncWithParent();
-        }
-
-        emit parentWindowChanged();
+    if (m_parentWindow) {
+        m_parentWindow->removeEventFilter(this);
+        disconnect(m_parentWindow, &QWindow::visibleChanged, this, &WallpaperWindow::updateVisible);
     }
+
+    m_parentWindow = window;
+    emit parentWindowChanged();
+
+    setTransientParent(window);
+    if (window) {
+        window->installEventFilter(this);
+        connect(window, &QWindow::visibleChanged, this, &WallpaperWindow::updateVisible);
+    }
+    updateVisible();
 }
 
 void WallpaperWindow::setWindowWidth(qreal width)
 {
-    if (!qFuzzyCompare(this->width(), width)) {
-        resize(static_cast<int>(width), height());
-        emit windowWidthChanged();
-    }
+    if (width <= 0 || this->width() == width)
+        return;
+
+    setWidth(int(width));
+    scheduleUpdate();
+    emit windowWidthChanged();
 }
 
 void WallpaperWindow::setWindowHeight(qreal height)
 {
-    if (!qFuzzyCompare(this->height(), height)) {
-        resize(width(), static_cast<int>(height));
-        emit windowHeightChanged();
-    }
+    if (height <= 0 || this->height() == height)
+        return;
+
+    setHeight(int(height));
+    scheduleUpdate();
+    emit windowHeightChanged();
 }
 
 bool WallpaperWindow::event(QEvent *event)
 {
-    if (event->type() == QEvent::UpdateRequest) {
-        updateGeometry();
-        return true;
+    if (event->type() == QEvent::PolishRequest) {
+        m_updateScheduled = false;
+        updateVisible();
+    } else if (event->type() == QEvent::PlatformSurface && handle()
+               && static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
+        QGuiApplication::platformNativeInterface()->setWindowProperty(
+                    handle(), QStringLiteral("CATEGORY"), QStringLiteral("wallpaper"));
     }
     return QQuickWindow::event(event);
 }
 
 bool WallpaperWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_parentWindow) {
-        switch (event->type()) {
-        case QEvent::Resize:
-        case QEvent::Move:
-        case QEvent::Show:
-        case QEvent::Hide:
-            syncWithParent();
-            break;
-        default:
-            break;
-        }
+    if (watched == m_parentWindow && event->type() == QEvent::PlatformSurface
+            && static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
+        updateVisible();
     }
     return QQuickWindow::eventFilter(watched, event);
 }
 
-void WallpaperWindow::updateGeometry()
+void WallpaperWindow::scheduleUpdate()
 {
-    if (m_parentWindow) {
-        syncWithParent();
+    if (!m_updateScheduled) {
+        m_updateScheduled = true;
+        QCoreApplication::postEvent(this, new QEvent(QEvent::PolishRequest));
     }
 }
 
-void WallpaperWindow::syncWithParent()
+void WallpaperWindow::updateVisible()
 {
-    if (!m_parentWindow) {
-        return;
-    }
-
-    // Sync geometry
-    QRect parentGeometry = m_parentWindow->geometry();
-    if (geometry() != parentGeometry) {
-        setGeometry(parentGeometry);
-    }
-
-    // Sync visibility
-    bool shouldBeVisible = m_parentWindow->isVisible() && m_windowVisible;
-    if (isVisible() != shouldBeVisible) {
-        setVisible(shouldBeVisible);
-    }
+    setVisible(m_windowVisible && width() > 0 && height() > 0
+               && m_parentWindow && m_parentWindow->isVisible() && m_parentWindow->handle());
 }

@@ -12,6 +12,7 @@
 
 class AnimatedLoaderAttached;
 
+// Loads an item, and lets QML animate the change from the one before.
 class AnimatedLoader : public QQuickItem
 {
     Q_OBJECT
@@ -30,29 +31,29 @@ public:
     Q_ENUM(Status)
 
     explicit AnimatedLoader(QQuickItem *parent = nullptr);
+    ~AnimatedLoader() override;
 
-    QJSValue source() const; void setSource(const QJSValue &src);
-    bool isActive() const; void setActive(bool a);
-    bool asynchronous() const; void setAsynchronous(bool a); void resetAsynchronous();
-    Status status() const;
-    bool isAnimating() const;
+    QJSValue source() const { return m_source; }
+    void setSource(const QJSValue &source);
+    bool isActive() const { return m_active; }
+    void setActive(bool active);
+    bool asynchronous() const { return m_asynchronous; }
+    void setAsynchronous(bool asynchronous);
+    void resetAsynchronous();
+    Status status() const { return m_status; }
+    bool isAnimating() const { return m_animating; }
     void setAnimating(bool animating);
-    bool isTransitioning() const;
-    bool transitionEnabled() const; void setTransitionEnabled(bool e); void resetTransitionEnabled();
-    QQuickItem *item() const;
-    QQuickItem *replacedItem() const;
+    bool isTransitioning() const { return m_transitioning; }
+    bool transitionEnabled() const { return m_transitionEnabled; }
+    void setTransitionEnabled(bool enabled);
+    void resetTransitionEnabled();
+    QQuickItem *item() const { return m_item; }
+    QQuickItem *replacedItem() const { return m_replacedItem; }
 
-    Q_INVOKABLE void load(const QJSValue &source);
-    Q_INVOKABLE void load(const QJSValue &source, const QString &transition);
-    Q_INVOKABLE void load(const QJSValue &source, const QString &transition, const QJSValue &properties);
+    Q_INVOKABLE void load(const QJSValue &source, const QString &transition = QString(),
+                          const QJSValue &properties = QJSValue(QJSValue::UndefinedValue));
 
     static AnimatedLoaderAttached *qmlAttachedProperties(QObject *object);
-
-protected:
-    void classBegin() override { QQuickItem::classBegin(); }
-    void componentComplete() override;
-    void itemChange(ItemChange change, const ItemChangeData &data) override;
-    void updatePolish() override;
 
 Q_SIGNALS:
     void sourceChanged();
@@ -72,64 +73,62 @@ Q_SIGNALS:
     void animate(const QString &transition);
     void completeAnimation();
 
+protected:
+    void componentComplete() override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
+    void updatePolish() override;
+
 private:
-    // Loading flow helpers
-    void maybeLoad(bool force = false);
+    friend class AnimatedLoaderAttached;
+
+    class Incubator : public QQmlIncubator
+    {
+    public:
+        Incubator(AnimatedLoader *loader, IncubationMode mode) : QQmlIncubator(mode), m_loader(loader) {}
+
+    protected:
+        void setInitialState(QObject *object) override;
+        void statusChanged(Status status) override;
+
+    private:
+        AnimatedLoader * const m_loader;
+    };
+
+    void updateAsynchronous(bool asynchronous);
+    void updateTransitionEnabled(bool enabled);
+    void queueLoad();
     void loadComponent();
     void unload();
     void componentStatusChanged(QQmlComponent::Status status);
-    void replaceItem(QQuickItem *item);
-
-    // Incubation helpers
     void setInitialState(QObject *object);
-    void handleIncubatorStatus(QQmlIncubator::Status status);
-public:
-    void attachedStatusChanged(class AnimatedLoaderAttached *attached, Status status);
-    void itemReady(QQuickItem *item);
-    void itemError(const QString &errorString);
+    void incubatorStatusChanged(QQmlIncubator *incubator, QQmlIncubator::Status status);
+    void attachedStatusChanged(AnimatedLoaderAttached *attached);
+    void showItem(QQuickItem *item);
+    void fail(const QString &errorString);
+    void replaceItem(QQuickItem *item);
+    void finishTransition();
+    void discard(QQuickItem *item);
 
-    // Utility
-    void setStatus(Status s);
-    void setItem(QQuickItem *it);
-    void applyInitialProperties(QQuickItem *it, const QJSValue &properties);
-
-    class Incubator : public QQmlIncubator {
-    public:
-        explicit Incubator(AnimatedLoader *owner, IncubationMode mode)
-            : QQmlIncubator(mode)
-            , m_owner(owner)
-        {}
-    protected:
-        void setInitialState(QObject *object) override { if (m_owner) m_owner->setInitialState(object); }
-        void statusChanged(Status status) override;
-    private:
-        AnimatedLoader *m_owner = nullptr;
-    };
-
-    Incubator *m_incubator = nullptr;
-
-    // State
+    Incubator m_asynchronousIncubator;
+    Incubator m_synchronousIncubator;
     QJSValue m_source;
-    bool m_active = true;
-    bool m_asyncExplicit = false;
-    bool m_asynchronous = false;
-    bool m_transitionEnabledExplicit = false;
-    bool m_transitionEnabled = true;
-    Status m_status = Null;
-    bool m_animating = false;
-    bool m_transitioning = false;
-    bool m_animatingReplace = false;
-    bool m_loadQueued = false;
-    bool m_animateReplace = true;
-
-    QPointer<QQuickItem> m_item;
-    QPointer<QQuickItem> m_replacedItem;
-    QString m_pendingTransition;
-    QJSValue m_pendingProperties;
-
+    QJSValue m_properties;
+    QString m_transition;
     QPointer<QQmlComponent> m_component;
     QScopedPointer<QQmlComponent> m_ownedComponent;
-    QPointer<class AnimatedLoaderAttached> m_loadingItem;
+    QPointer<AnimatedLoaderAttached> m_loadingItem;
+    QPointer<QQuickItem> m_item;
+    QPointer<QQuickItem> m_replacedItem;
+    Status m_status = Null;
+    bool m_active = true;
+    bool m_animating = false;
+    bool m_loadQueued = false;
+    bool m_animateReplace = true;
+    bool m_asynchronous = false;
+    bool m_asynchronousExplicit = false;
+    bool m_transitioning = false;
+    bool m_transitionEnabled = true;
+    bool m_transitionEnabledExplicit = false;
 };
 
 class AnimatedLoaderAttached : public QObject

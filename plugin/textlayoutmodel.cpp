@@ -29,7 +29,7 @@ void TextLayoutModel::setFont(const QFont &font)
 
 void TextLayoutModel::setWidth(qreal width)
 {
-    if (!qFuzzyCompare(m_width, width)) {
+    if (m_width != width) {
         m_width = width;
         updateLayout();
         emit widthChanged();
@@ -105,58 +105,36 @@ void TextLayoutModel::updateLayout()
     beginResetModel();
     m_lines.clear();
 
-    if (m_text.isEmpty() || m_width <= 0) {
-        endResetModel();
-        emit lineCountChanged();
-        return;
-    }
+    if (!m_text.isEmpty() && m_width > 0) {
+        QString text = m_text;
+        text.replace(QLatin1Char('\n'), QChar::LineSeparator);
+        QTextLayout layout(text, m_font);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapMode(m_wrapMode));
+        layout.setTextOption(option);
 
-    QTextLayout layout(m_text, m_font);
-    QTextOption option;
+        layout.beginLayout();
+        while (m_lines.count() < m_maximumLineCount) {
+            QTextLine line = layout.createLine();
+            if (!line.isValid())
+                break;
+            // The last line takes all that is left and gets elided
+            if (m_lines.count() == m_maximumLineCount - 1) {
+                option.setWrapMode(QTextOption::NoWrap);
+                layout.setTextOption(option);
+            }
+            line.setLineWidth(m_width);
 
-    // Set wrap mode
-    switch (m_wrapMode) {
-    case 1: // WordWrap
-        option.setWrapMode(QTextOption::WordWrap);
-        break;
-    case 2: // WrapAnywhere
-        option.setWrapMode(QTextOption::WrapAnywhere);
-        break;
-    default:
-        option.setWrapMode(QTextOption::NoWrap);
-        break;
-    }
-
-    layout.setTextOption(option);
-    layout.beginLayout();
-
-    int lineNumber = 0;
-    QTextLine line = layout.createLine();
-
-    while (line.isValid() && (m_maximumLineCount == -1 || lineNumber < m_maximumLineCount)) {
-        line.setLineWidth(m_width);
-
-        TextLineInfo lineInfo;
-        lineInfo.lineNumber = lineNumber;
-        lineInfo.text = m_text.mid(line.textStart(), line.textLength());
-        lineInfo.length = line.textLength();
-        lineInfo.width = line.naturalTextWidth();
-        lineInfo.height = line.height();
-        lineInfo.elided = false;
-
-        m_lines.append(lineInfo);
-
-        lineNumber++;
-        line = layout.createLine();
-    }
-
-    layout.endLayout();
-
-    // Check if we need to elide the last line
-    if (m_maximumLineCount > 0 && m_lines.size() >= m_maximumLineCount && line.isValid()) {
-        if (!m_lines.isEmpty()) {
-            m_lines.last().elided = true;
+            TextLineInfo info;
+            info.lineNumber = m_lines.count() + 1;
+            info.text = text.mid(line.textStart(), line.textLength());
+            info.length = line.textLength();
+            info.width = qMin(m_width, line.naturalTextWidth());
+            info.height = line.height();
+            info.elided = line.naturalTextWidth() > m_width;
+            m_lines.append(info);
         }
+        layout.endLayout();
     }
 
     endResetModel();

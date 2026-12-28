@@ -3,13 +3,16 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVETEXTBASEITEM_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVETEXTBASEITEM_H
 
+#include <silicacontrol.h>
+
+#include <QPointer>
 #include <QQuickItem>
 #include <QString>
 
-class DeclarativeTextBaseItem : public QQuickItem
+class DeclarativeTextBaseItem : public Silica::Control
 {
     Q_OBJECT
-    Q_PROPERTY(int horizontalAlignment READ horizontalAlignment WRITE setHorizontalAlignment NOTIFY horizontalAlignmentChanged)
+    Q_PROPERTY(HAlignment horizontalAlignment READ horizontalAlignment WRITE setHorizontalAlignment RESET resetHorizontalAlignment NOTIFY horizontalAlignmentChanged)
     Q_PROPERTY(bool explicitHorizontalAlignment READ explicitHorizontalAlignment NOTIFY explicitHorizontalAlignmentChanged)
     Q_PROPERTY(QQuickItem* _editor READ editor WRITE setEditor NOTIFY editorChanged)
     Q_PROPERTY(QString _keyboardPalette READ keyboardPalette WRITE setKeyboardPalette NOTIFY keyboardPaletteChanged)
@@ -24,16 +27,16 @@ public:
 
     explicit DeclarativeTextBaseItem(QQuickItem *parent = nullptr);
 
-    int horizontalAlignment() const { return m_horizontalAlignment; }
-    void setHorizontalAlignment(int alignment);
+    HAlignment horizontalAlignment() const { return m_horizontalAlignment; }
+    void setHorizontalAlignment(HAlignment alignment);
     bool explicitHorizontalAlignment() const { return m_explicitHorizontalAlignment; }
     QQuickItem* editor() const { return m_editor; }
     void setEditor(QQuickItem *editor);
     QString keyboardPalette() const { return m_keyboardPalette; }
     void setKeyboardPalette(const QString &palette);
 
-    Q_INVOKABLE void setImplicitHorizontalAlignment(int alignment);
-    Q_INVOKABLE void resetHorizontalAlignment();
+    void resetHorizontalAlignment();
+    Q_INVOKABLE void setImplicitHorizontalAlignment(HAlignment alignment);
 
 Q_SIGNALS:
     void horizontalAlignmentChanged();
@@ -45,11 +48,9 @@ protected:
     void updatePolish() override;
 
 private:
-    void updateEditorProperties();
-
-    int m_horizontalAlignment = AlignLeft;
+    HAlignment m_horizontalAlignment = AlignLeft;
     bool m_explicitHorizontalAlignment = false;
-    QQuickItem *m_editor = nullptr;
+    QPointer<QQuickItem> m_editor;
     QString m_keyboardPalette;
 };
 

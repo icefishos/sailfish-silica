@@ -1,124 +1,105 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativestandardpaths.h"
-#include <QStandardPaths>
-#include <QQmlEngine>
-#include <QDir>
-#include <QCoreApplication>
+#include "logging.h"
 
-DeclarativeStandardPaths *DeclarativeStandardPaths::g_instance = nullptr;
+#include <QFile>
+#include <QLibraryInfo>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTextStream>
+
+static QString firstLocation(QStandardPaths::StandardLocation location)
+{
+    return QStandardPaths::standardLocations(location).value(0);
+}
 
 DeclarativeStandardPaths::DeclarativeStandardPaths(QObject *parent)
     : QObject(parent)
+    , m_cache(firstLocation(QStandardPaths::CacheLocation))
+    , m_data(firstLocation(QStandardPaths::AppDataLocation))
+    , m_documents(firstLocation(QStandardPaths::DocumentsLocation))
+    , m_download(firstLocation(QStandardPaths::DownloadLocation))
+    , m_genericData(firstLocation(QStandardPaths::GenericDataLocation))
+    , m_music(firstLocation(QStandardPaths::MusicLocation))
+    , m_pictures(firstLocation(QStandardPaths::PicturesLocation))
+    , m_videos(firstLocation(QStandardPaths::MoviesLocation))
+    , m_home(firstLocation(QStandardPaths::HomeLocation))
+    , m_temporary(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+    , m_qmlImportPath(QLibraryInfo::location(QLibraryInfo::Qml2ImportsPath) + QLatin1Char('/'))
 {
-    initializePaths();
 }
 
-QString DeclarativeStandardPaths::cache() const
-{
-    return m_cache;
-}
+QString DeclarativeStandardPaths::cache() const { return m_cache; }
+QString DeclarativeStandardPaths::data() const { return m_data; }
+QString DeclarativeStandardPaths::documents() const { return m_documents; }
+QString DeclarativeStandardPaths::download() const { return m_download; }
+QString DeclarativeStandardPaths::genericData() const { return m_genericData; }
+QString DeclarativeStandardPaths::music() const { return m_music; }
+QString DeclarativeStandardPaths::pictures() const { return m_pictures; }
+QString DeclarativeStandardPaths::videos() const { return m_videos; }
+QString DeclarativeStandardPaths::home() const { return m_home; }
+QString DeclarativeStandardPaths::temporary() const { return m_temporary; }
+QString DeclarativeStandardPaths::qmlImportPath() const { return m_qmlImportPath; }
 
-QString DeclarativeStandardPaths::data() const
-{
-    return m_data;
-}
-
-QString DeclarativeStandardPaths::documents() const
-{
-    return m_documents;
-}
-
-QString DeclarativeStandardPaths::download() const
-{
-    return m_download;
-}
-
-QString DeclarativeStandardPaths::genericData() const
-{
-    return m_genericData;
-}
-
-QString DeclarativeStandardPaths::music() const
-{
-    return m_music;
-}
-
-QString DeclarativeStandardPaths::pictures() const
-{
-    return m_pictures;
-}
-
-QString DeclarativeStandardPaths::videos() const
-{
-    return m_videos;
-}
-
-QString DeclarativeStandardPaths::home() const
-{
-    return m_home;
-}
-
-QString DeclarativeStandardPaths::temporary() const
-{
-    return m_temporary;
-}
-
-QString DeclarativeStandardPaths::qmlImportPath() const
-{
-    return m_qmlImportPath;
-}
-
+// "Module.Name.Page" to the file of that page.
 QString DeclarativeStandardPaths::resolveImport(const QString &page)
 {
-    if (page.isEmpty()) {
-        return QString();
+    const int dot = page.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0) {
+        const QString module = page.left(dot);
+        const QString path = m_qmlImportPath + QString(module).replace(QLatin1Char('.'), QLatin1Char('/'));
+        if (!m_importedModules.contains(module)) {
+            m_importedModules.insert(module);
+            importModule(module, path);
+        }
+        return path + QLatin1Char('/') + page.mid(dot + 1) + QLatin1String(".qml");
     }
-
-    // Check if we've already visited this page to prevent import cycles
-    if (m_visitedPages.contains(page)) {
-        return QString();
-    }
-
-    m_visitedPages.insert(page);
-
-    // TODO: Implement proper import path resolution using QQmlEngine
-    // For now, return a simple path
-    return page;
+    return m_qmlImportPath + page + QLatin1String(".qml");
 }
 
-DeclarativeStandardPaths *DeclarativeStandardPaths::instance()
+// A page loaded by file name imports its own directory, not the module: that alone would not
+// load the module's plugins.
+void DeclarativeStandardPaths::importModule(const QString &module, const QString &path)
 {
-    if (!g_instance) {
-        g_instance = new DeclarativeStandardPaths();
+    QFile qmldir(path + QLatin1String("/qmldir"));
+    if (!qmldir.open(QIODevice::ReadOnly))
+        return;
+
+    static const QRegularExpression version(QStringLiteral("(\\d+)\\.(\\d+)"));
+    int major = 0;
+    int minor = 0;
+    QTextStream stream(&qmldir);
+    while (!stream.atEnd()) {
+        const QString line = stream.readLine();
+        if (line.startsWith(QLatin1Char('#')))
+            continue;
+        const QRegularExpressionMatch match = version.match(line);
+        if (match.hasMatch()) {
+            const QPair<int, int> found(match.captured(1).toInt(), match.captured(2).toInt());
+            if (found > qMakePair(major, minor)) {
+                major = found.first;
+                minor = found.second;
+            }
+        }
     }
-    return g_instance;
-}
+    if (major == 0 && minor == 0)
+        return;
 
-void DeclarativeStandardPaths::initializePaths()
-{
-    m_cache = normalizePath(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
-    m_data = normalizePath(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
-    m_documents = normalizePath(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
-    m_download = normalizePath(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
-    m_genericData = normalizePath(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-    m_music = normalizePath(QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
-    m_pictures = normalizePath(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
-    m_videos = normalizePath(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
-    m_home = normalizePath(QStandardPaths::writableLocation(QStandardPaths::HomeLocation));
-    m_temporary = normalizePath(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
-
-    // Build qmlImportPath from QQmlEngine import paths
-    QStringList importPaths;
-    importPaths << QCoreApplication::applicationDirPath();
-    m_qmlImportPath = importPaths.join(":");
-}
-
-QString DeclarativeStandardPaths::normalizePath(const QString &path)
-{
-    QString normalized = QDir::cleanPath(path);
-    if (!normalized.endsWith('/')) {
-        normalized += '/';
+    QQmlEngine *engine = qmlEngine(this);
+    if (!engine) {
+        if (!m_engine)
+            m_engine = new QQmlEngine(this);
+        engine = m_engine;
     }
-    return normalized;
+    QQmlComponent component(engine);
+    component.setData(QStringLiteral("import QtQml 2.0; import %1 %2.%3; QtObject {}")
+                          .arg(module).arg(major).arg(minor).toUtf8(), QUrl());
+    delete component.create();
+    if (component.isError()) {
+        qCWarning(lcSilicaCoreLog) << "Cannot import" << module << major << minor << "for" << path
+                                   << component.errors();
+    }
 }

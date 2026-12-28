@@ -4,11 +4,13 @@
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVEENTERKEY_H
 
 #include <QObject>
-#include <QUrl>
+#include <QPointer>
+#include <QQuickItem>
 #include <QString>
+#include <QUrl>
+#include <qqml.h>
 
-class QQuickItem;
-
+// Describes the enter key of the on-screen keyboard for a text item.
 class DeclarativeEnterKey : public QObject
 {
     Q_OBJECT
@@ -20,13 +22,13 @@ class DeclarativeEnterKey : public QObject
 public:
     explicit DeclarativeEnterKey(QObject *parent = nullptr);
 
-    QUrl iconSource() const { return m_iconSource; }
+    QUrl iconSource() const;
     void setIconSource(const QUrl &source);
-    QString text() const { return m_text; }
+    QString text() const;
     void setText(const QString &text);
-    bool enabled() const { return m_enabled; }
+    bool enabled() const;
     void setEnabled(bool enabled);
-    bool highlighted() const { return m_highlighted; }
+    bool highlighted() const;
     void setHighlighted(bool highlighted);
 
     static DeclarativeEnterKey *qmlAttachedProperties(QObject *obj);
@@ -42,14 +44,11 @@ protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
 
 private:
-    void updateEditorExtension();
-    QQuickItem* findEditorDelegate();
+    void updateFilter();
 
-    QUrl m_iconSource;
-    QString m_text;
-    bool m_enabled = true;
-    bool m_highlighted = false;
-    QQuickItem *m_editor = nullptr;
+    QPointer<QQuickItem> m_editor;
 };
+
+QML_DECLARE_TYPEINFO(DeclarativeEnterKey, QML_HAS_ATTACHED_PROPERTIES)
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEENTERKEY_H

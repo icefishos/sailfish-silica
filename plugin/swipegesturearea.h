@@ -6,6 +6,8 @@
 #include <QQuickItem>
 #include <QPointF>
 
+// Recognizes a swipe on itself or on its children and takes over the finger. Where a child holds
+// it already, that needs the direction to be one of forceDirections.
 class SwipeGestureArea : public QQuickItem
 {
     Q_OBJECT
@@ -20,17 +22,18 @@ class SwipeGestureArea : public QQuickItem
 
 public:
     enum Direction {
-        None = 0x00,
-        Left = 0x01,
-        Right = 0x02,
-        Up = 0x04,
-        Down = 0x08,
-        Horizontal = Left | Right,
-        Vertical = Up | Down,
-        All = Horizontal | Vertical
+        DirectionNone = 0x00,
+        DirectionLeft = 0x01,
+        DirectionRight = 0x02,
+        DirectionUp = 0x04,
+        DirectionDown = 0x08,
+        DirectionHorizontal = DirectionLeft | DirectionRight,
+        DirectionVertical = DirectionUp | DirectionDown,
+        DirectionAll = DirectionHorizontal | DirectionVertical
     };
     Q_ENUM(Direction)
     Q_DECLARE_FLAGS(Directions, Direction)
+    Q_FLAG(Directions)
 
     explicit SwipeGestureArea(QQuickItem *parent = nullptr);
 
@@ -64,25 +67,25 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseUngrabEvent() override;
     bool childMouseEventFilter(QQuickItem *item, QEvent *event) override;
 
 private:
-    void resetGesture();
-    Direction determineDirection(qreal dx, qreal dy);
-    bool isDirectionAllowed(Direction direction) const;
+    void startTracking(const QPoint &position);
+    void track(const QPoint &position);
+    QQuickItem *otherGrabber() const;
 
     bool m_swipeEnabled = true;
-    int m_thresholdX = 50;
-    int m_thresholdY = 50;
+    int m_thresholdX;
+    int m_thresholdY;
     int m_swipeAmount = 0;
     bool m_gestureInProgress = false;
-    Direction m_direction = None;
-    Directions m_allowedDirections = All;
-    Directions m_forceDirections = None;
-
-    QPointF m_startPos;
-    QPointF m_lastPos;
+    Direction m_direction = DirectionLeft;
+    Directions m_allowedDirections = DirectionAll;
+    Directions m_forceDirections = DirectionNone;
+    QPoint m_origin;
     bool m_pressed = false;
+    bool m_directionKnown = false;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(SwipeGestureArea::Directions)

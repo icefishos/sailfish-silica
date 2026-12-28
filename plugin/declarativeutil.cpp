@@ -3,9 +3,8 @@
 #include "declarativeutil.h"
 #include <QDate>
 #include <QMetaObject>
-#include <QMetaMethod>
-#include <QQmlEngine>
-#include <QQmlContext>
+
+#include "logging.h"
 
 DeclarativeUtil *DeclarativeUtil::g_instance = nullptr;
 
@@ -14,72 +13,30 @@ DeclarativeUtil::DeclarativeUtil(QObject *parent)
 {
 }
 
+// The numbers of the week with this date and of those after it
 QVariantList DeclarativeUtil::weekNumberList(int year, int month, int day, int amount)
 {
     QVariantList result;
-    QDate startDate(year, month, day);
-
-    if (!startDate.isValid()) {
-        return result;
-    }
-
-    for (int i = 0; i < qAbs(amount); ++i) {
-        QDate currentDate;
-        if (amount > 0) {
-            currentDate = startDate.addDays(i * 7);
-        } else {
-            currentDate = startDate.addDays(-i * 7);
-        }
-
-        int weekNumber = currentDate.weekNumber();
-        result.append(weekNumber);
-    }
-
+    const QDate date(year, month, day);
+    for (int i = 0; i < amount; ++i)
+        result.append(date.addDays(i * 7).weekNumber());
     return result;
 }
 
-void DeclarativeUtil::asyncInvoke(const QVariant &callable)
+void DeclarativeUtil::asyncInvoke(const QJSValue &callable)
 {
-    if (!callable.isValid()) {
+    if (!callable.isCallable()) {
+        qCWarning(lcSilicaCoreLog) << Q_FUNC_INFO << "Invalid argument - must be callable";
         return;
     }
-
-    // Check if it's a callable (function)
-    if (callable.canConvert<QJSValue>()) {
-        QJSValue jsValue = callable.value<QJSValue>();
-        if (jsValue.isCallable()) {
-            // Queue the callable for execution using QMetaObject::invokeMethod
-            QMetaObject::invokeMethod(this, [jsValue]() {
-                // Create a copy of the JS value for the lambda
-                QJSValue copy = jsValue;
-                copy.call();
-            }, Qt::QueuedConnection);
-        }
-    }
+    QMetaObject::invokeMethod(this, [callable]() {
+        QJSValue(callable).call();
+    }, Qt::QueuedConnection);
 }
 
 bool DeclarativeUtil::instanceOf(QObject *object, const QString &className)
 {
-    if (!object) {
-        return false;
-    }
-
-    const QMetaObject *metaObject = object->metaObject();
-
-    // Check the object's class name
-    if (metaObject->className() == className) {
-        return true;
-    }
-
-    // Check superclasses
-    while (metaObject) {
-        if (metaObject->className() == className) {
-            return true;
-        }
-        metaObject = metaObject->superClass();
-    }
-
-    return false;
+    return object && object->inherits(className.toUtf8().constData());
 }
 
 DeclarativeUtil *DeclarativeUtil::instance()

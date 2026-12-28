@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativedragfilter.h"
-#include <QQuickItem>
-#include <QQuickWindow>
+#include "declarativewindow.h"
+
+#include <QGuiApplication>
 #include <QMouseEvent>
-#include <QTouchEvent>
-#include <QQmlEngine>
-#include <QQmlContext>
+#include <QQuickWindow>
+#include <QStyleHints>
 
 DeclarativeDragFilter::DeclarativeDragFilter(QObject *parent)
     : QObject(parent)
 {
+}
+
+DeclarativeDragFilter::~DeclarativeDragFilter()
+{
+    if (m_window)
+        m_window->removeMouseFilter(this);
 }
 
 void DeclarativeDragFilter::setScreenMargin(qreal margin)
@@ -29,48 +35,43 @@ void DeclarativeDragFilter::setOrientations(Qt::Orientations orientations)
     }
 }
 
-void DeclarativeDragFilter::begin(qreal x, qreal y)
+void DeclarativeDragFilter::setCanceled(bool canceled)
 {
-    resetState();
-
-    m_pressPos = QPointF(x, y);
-    m_targetItem = qobject_cast<QQuickItem*>(parent());
-
-    if (m_targetItem) {
-        m_window = m_targetItem->window();
-        if (m_window) {
-            m_window->installEventFilter(this);
-        }
-    }
-
-    // Check if press is in screen margin
-    if (isInScreenMargin(m_pressPos)) {
-        m_canceled = true;
+    if (m_canceled != canceled) {
+        m_canceled = canceled;
         emit canceledChanged();
     }
+}
 
-    m_tracking = true;
+void DeclarativeDragFilter::begin(qreal x, qreal y)
+{
+    end();
+
+    auto *item = qobject_cast<QQuickItem *>(parent());
+    m_window = DeclarativeWindow::find(item);
+    if (!m_window)
+        return;
+
+    m_pressPosition = m_window->mapFromItem(item, QPointF(x, y));
+    m_window->addMouseFilter(this);
+    if (isInScreenMargin(m_pressPosition))
+        setCanceled(true);
 }
 
 void DeclarativeDragFilter::end()
 {
     if (m_window) {
-        m_window->removeEventFilter(this);
+        m_window->removeMouseFilter(this);
         m_window = nullptr;
     }
-    resetState();
+    setCanceled(false);
 }
 
 void DeclarativeDragFilter::cancelClick()
 {
-    m_canceled = true;
-    emit canceledChanged();
-
-    // Synthesize an accepted event to stop propagation
-    if (m_targetItem) {
-        QMouseEvent cancelEvent(QEvent::MouseButtonPress, QPointF(), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        cancelEvent.setAccepted(true);
-    }
+    auto *item = qobject_cast<QQuickItem *>(parent());
+    if (item && item->window() && item->window()->mouseGrabberItem() == item)
+        item->ungrabMouse();
 }
 
 DeclarativeDragFilter *DeclarativeDragFilter::qmlAttachedProperties(QObject *obj)
@@ -78,76 +79,46 @@ DeclarativeDragFilter *DeclarativeDragFilter::qmlAttachedProperties(QObject *obj
     return new DeclarativeDragFilter(obj);
 }
 
-bool DeclarativeDragFilter::eventFilter(QObject *obj, QEvent *event)
+bool DeclarativeDragFilter::eventFilter(QObject *object, QEvent *event)
 {
-    if (!m_tracking || obj != m_window) {
-        return false;
+    auto *item = qobject_cast<QQuickItem *>(object);
+    if (item && event->type() == QEvent::MouseMove) {
+        if (!m_canceled && isDrag(static_cast<QMouseEvent *>(event)->windowPos()))
+            setCanceled(true);
+    } else if (item && event->type() == QEvent::MouseButtonRelease) {
+        if (isInScreenMargin(static_cast<QMouseEvent *>(event)->windowPos()))
+            setCanceled(true);
+        // Without the grab the item reports a cancel in place of a click
+        if (m_canceled && item->window() && item->window()->mouseGrabberItem() == item)
+            item->ungrabMouse();
+        end();
     }
-
-    switch (event->type()) {
-        case QEvent::MouseMove: {
-            QMouseEvent *mouseEvent = static_cast<QMouseEvent*>(event);
-            QPointF currentPos = mouseEvent->pos();
-
-            if (exceedsDragThreshold(currentPos)) {
-                m_canceled = true;
-                emit canceledChanged();
-            }
-            break;
-        }
-        case QEvent::TouchUpdate: {
-            QTouchEvent *touchEvent = static_cast<QTouchEvent*>(event);
-            if (!touchEvent->touchPoints().isEmpty()) {
-                QPointF currentPos = touchEvent->touchPoints().first().pos();
-
-                if (exceedsDragThreshold(currentPos)) {
-                    m_canceled = true;
-                    emit canceledChanged();
-                }
-            }
-            break;
-        }
-        case QEvent::MouseButtonRelease:
-        case QEvent::TouchEnd:
-            end();
-            break;
-        default:
-            break;
-    }
-
     return false;
 }
 
-void DeclarativeDragFilter::resetState()
+bool DeclarativeDragFilter::isInScreenMargin(const QPointF &position) const
 {
-    m_canceled = false;
-    m_pressPos = QPointF();
-    m_targetItem = nullptr;
-    m_tracking = false;
-    emit canceledChanged();
+    return m_window && (position.x() < m_screenMargin || position.x() > m_window->width() - m_screenMargin
+                        || position.y() < m_screenMargin || position.y() > m_window->height() - m_screenMargin);
 }
 
-bool DeclarativeDragFilter::isInScreenMargin(const QPointF &pos)
+bool DeclarativeDragFilter::isDrag(const QPointF &position) const
 {
-    if (m_screenMargin <= 0.0 || !m_window) {
+    if (!m_window)
         return false;
+
+    // The orientations are those of the page, the position is that of the screen.
+    Qt::Orientations orientations = m_orientations;
+    const int angle = DeclarativeWindow::screenAngle(m_window->orientation());
+    if (angle == 90 || angle == 270) {
+        if (orientations == Qt::Horizontal)
+            orientations = Qt::Vertical;
+        else if (orientations == Qt::Vertical)
+            orientations = Qt::Horizontal;
     }
 
-    qreal windowWidth = m_window->width();
-    return pos.x() <= m_screenMargin || pos.x() >= (windowWidth - m_screenMargin);
-}
-
-bool DeclarativeDragFilter::exceedsDragThreshold(const QPointF &currentPos)
-{
-    QPointF delta = currentPos - m_pressPos;
-
-    if (m_orientations & Qt::Horizontal && qAbs(delta.x()) > DRAG_THRESHOLD) {
-        return true;
-    }
-
-    if (m_orientations & Qt::Vertical && qAbs(delta.y()) > DRAG_THRESHOLD) {
-        return true;
-    }
-
-    return false;
+    const int distance = 2 * QGuiApplication::styleHints()->startDragDistance();
+    const QPointF moved = position - m_pressPosition;
+    return ((orientations & Qt::Horizontal) && qAbs(moved.x()) > distance)
+            || ((orientations & Qt::Vertical) && qAbs(moved.y()) > distance);
 }

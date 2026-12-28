@@ -8,40 +8,48 @@
 #include <QUrl>
 #include <QColor>
 #include <QPointer>
+#include <QQmlComponent>
+#include <QScopedPointer>
 
-class QQmlComponent;
 class QQuickWindow;
+class DeclarativeWindow;
+class WallpaperWindow;
 
 class ApplicationBackground : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QJSValue wallpaper READ wallpaper WRITE setWallpaper NOTIFY wallpaperChanged)
     Q_PROPERTY(QUrl image READ image WRITE setImage NOTIFY imageChanged)
-    Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
-    Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY colorChanged)
-    Q_PROPERTY(QString material READ material WRITE setMaterial NOTIFY materialChanged)
+    Q_PROPERTY(QString filter READ filter WRITE setFilter RESET resetFilter NOTIFY filterChanged)
+    Q_PROPERTY(QColor color READ color WRITE setColor RESET resetColor NOTIFY colorChanged)
+    Q_PROPERTY(QString material READ material WRITE setMaterial RESET resetMaterial NOTIFY materialChanged)
     Q_PROPERTY(QQmlComponent* _windowComponent READ windowComponent WRITE setWindowComponent NOTIFY windowComponentChanged)
 public:
-    explicit ApplicationBackground(QObject *parent = nullptr);
+    explicit ApplicationBackground(DeclarativeWindow *window = nullptr);
+    ~ApplicationBackground() override;
 
     QJSValue wallpaper() const { return m_wallpaper; }
-    void setWallpaper(const QJSValue &v);
+    void setWallpaper(const QJSValue &wallpaper);
     QUrl image() const { return m_image; }
-    void setImage(const QUrl &u);
-    QString filter() const { return m_filter; }
-    void setFilter(const QString &f);
-    QColor color() const { return m_color; }
-    void setColor(const QColor &c);
-    QString material() const { return m_material; }
-    void setMaterial(const QString &m);
-    QQmlComponent* windowComponent() const { return m_windowComponent; }
-    void setWindowComponent(QQmlComponent *c);
+    void setImage(const QUrl &image);
 
-    void setApplicationWindow(QQuickWindow *w);
+    QString filter() const { return m_filter; }
+    void setFilter(const QString &filter) { setFilter(filter, true); }
+    void resetFilter();
+    QColor color() const { return m_color; }
+    void setColor(const QColor &color) { setColor(color, true); }
+    void resetColor();
+    QString material() const { return m_material; }
+    void setMaterial(const QString &material) { setMaterial(material, true); }
+    void resetMaterial();
+    bool hasColor() const { return m_explicitColor; }
+    bool hasMaterial() const { return m_explicitMaterial; }
+
+    QQmlComponent* windowComponent() const { return m_windowComponent; }
+    void setWindowComponent(QQmlComponent *component);
+
+    void setApplicationWindow(QQuickWindow *window);
     void complete();
-    bool explicitFilter() const { return m_explicitFilter; }
-    bool explicitColor() const { return m_explicitColor; }
-    bool explicitMaterial() const { return m_explicitMaterial; }
 
 Q_SIGNALS:
     void wallpaperChanged();
@@ -53,22 +61,25 @@ Q_SIGNALS:
     void windowComponentChanged();
 
 private:
-    void updateWallpaperWindow();
+    void setFilter(const QString &filter, bool isExplicit);
+    void setColor(const QColor &color, bool isExplicit);
+    void setMaterial(const QString &material, bool isExplicit);
+    void updateWindow();
     void createWallpaperWindow();
-    void destroyWallpaperWindow();
 
+    DeclarativeWindow *m_window;
+    QQuickWindow *m_applicationWindow = nullptr;
+    QPointer<QQmlComponent> m_windowComponent;
+    QScopedPointer<WallpaperWindow> m_wallpaperWindow;
     QJSValue m_wallpaper;
+    QColor m_color;
     QUrl m_image;
     QString m_filter;
-    QColor m_color;
     QString m_material;
-    QQmlComponent *m_windowComponent = nullptr;
-    QPointer<QQuickWindow> m_appWindow;
-    QPointer<QQuickWindow> m_wallpaperWindow;
+    bool m_completed = false;
     bool m_explicitFilter = false;
     bool m_explicitColor = false;
     bool m_explicitMaterial = false;
-    bool m_completed = false;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_APPLICATIONBACKGROUND_H

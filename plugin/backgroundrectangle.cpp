@@ -1,44 +1,46 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "backgroundrectangle.h"
-#include <QSGGeometryNode>
+
 #include <QSGFlatColorMaterial>
+#include <QSGGeometryNode>
 
 BackgroundRectangle::BackgroundRectangle(QQuickItem *parent)
     : QQuickItem(parent)
 {
-    setFlag(ItemHasContents, true);
+    setFlag(ItemHasContents);
 }
 
-void BackgroundRectangle::setColor(const QColor &c)
+void BackgroundRectangle::setColor(const QColor &color)
 {
-    if (m_color == c) return;
-    m_color = c;
-    emit colorChanged();
-    update();
+    if (m_color != color) {
+        m_color = color;
+        emit colorChanged();
+        update();
+    }
 }
 
 QSGNode *BackgroundRectangle::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
-    QSGGeometryNode *node = static_cast<QSGGeometryNode*>(oldNode);
-    if (!node) {
-        node = new QSGGeometryNode();
-        auto *geom = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
-        geom->setDrawingMode(GL_TRIANGLE_STRIP);
-        node->setGeometry(geom);
-        node->setFlag(QSGNode::OwnsGeometry, true);
-        auto *mat = new QSGFlatColorMaterial();
-        node->setMaterial(mat);
-        node->setFlag(QSGNode::OwnsMaterial, true);
+    auto *node = static_cast<QSGGeometryNode *>(oldNode);
+    const QRectF rect = boundingRect();
+    if (rect.width() <= 0 || rect.height() <= 0) {
+        delete node;
+        return nullptr;
     }
-    auto *geom = node->geometry();
-    QRectF r = boundingRect();
-    QSGGeometry::Point2D *v = geom->vertexDataAsPoint2D();
-    v[0].set(r.left(),  r.top());
-    v[1].set(r.right(), r.top());
-    v[2].set(r.left(),  r.bottom());
-    v[3].set(r.right(), r.bottom());
-    static_cast<QSGFlatColorMaterial*>(node->material())->setColor(m_color);
+
+    if (!node) {
+        node = new QSGGeometryNode;
+        node->setGeometry(new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4));
+        node->setMaterial(new QSGFlatColorMaterial);
+        node->setFlags(QSGNode::OwnsGeometry | QSGNode::OwnsMaterial);
+    }
+    QSGGeometry::updateRectGeometry(node->geometry(), rect);
+
+    // A translucent colour replaces what is below, so the window itself becomes translucent.
+    auto *material = static_cast<QSGFlatColorMaterial *>(node->material());
+    material->setColor(m_color);
+    material->setFlag(QSGMaterial::Blending, false);
     node->markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
     return node;
 }

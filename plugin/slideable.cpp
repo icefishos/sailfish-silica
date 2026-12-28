@@ -1,13 +1,37 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "slideable.h"
+
 #include <QQmlEngine>
-#include <QQmlContext>
-#include <QQuickItem>
+#include <QTimerEvent>
+
+static Slide *slideOf(QQuickItem *item)
+{
+    return item ? qobject_cast<Slide *>(qmlAttachedPropertiesObject<Slide>(item, true)) : nullptr;
+}
 
 Slide::Slide(QObject *parent)
     : QObject(parent)
+    , m_item(qobject_cast<QQuickItem *>(parent))
 {
+    if (m_item) {
+        connect(m_item, &QQuickItem::xChanged, this, &Slide::updateOffset);
+        connect(m_item, &QQuickItem::yChanged, this, &Slide::updateOffset);
+    }
+}
+
+Slide::~Slide()
+{
+}
+
+Slide *Slide::qmlAttachedProperties(QObject *object)
+{
+    return new Slide(object);
+}
+
+Slideable *Slide::view() const
+{
+    return static_cast<Slideable *>(m_view.data());
 }
 
 void Slide::setView(Slideable *view)
@@ -15,65 +39,93 @@ void Slide::setView(Slideable *view)
     if (m_view != view) {
         m_view = view;
         emit viewChanged();
-        emit _viewChanged();
     }
 }
 
 void Slide::setBackward(QQuickItem *backward)
 {
-    if (m_backward != backward) {
-        m_backward = backward;
-        emit backwardChanged();
-    }
+    if (m_backward == backward)
+        return;
+    m_backward = backward;
+    if (!m_explicitFirst)
+        updateFirst(!backward);
+    emit backwardItemChanged();
 }
 
 void Slide::setForward(QQuickItem *forward)
 {
-    if (m_forward != forward) {
-        m_forward = forward;
-        emit forwardChanged();
-    }
+    if (m_forward == forward)
+        return;
+    m_forward = forward;
+    if (!m_explicitLast)
+        updateLast(!forward);
+    emit forwardItemChanged();
 }
 
 void Slide::setOffset(qreal offset)
 {
-    if (!qFuzzyCompare(m_offset, offset)) {
+    if (m_offset != offset) {
         m_offset = offset;
         emit offsetChanged();
-        emit _offsetChanged();
     }
 }
 
-void Slide::setIsCurrent(bool current)
+void Slide::updateOffset()
 {
-    if (m_isCurrent != current) {
-        m_isCurrent = current;
-        emit isCurrentChanged();
-    }
+    if (m_view && m_item)
+        setOffset(view()->flow() % 180 == 0 ? m_item->x() : m_item->y());
 }
 
-void Slide::setIsExposed(bool exposed)
+void Slide::setRoles(bool current, bool alternate)
 {
-    if (m_isExposed != exposed) {
-        m_isExposed = exposed;
-        emit isExposedChanged();
+    const bool wasExposed = isExposed();
+    const bool wasCurrent = m_isCurrent;
+    m_isCurrent = current;
+    m_isAlternate = alternate;
+    if (isExposed() != wasExposed)
+        emit exposedChanged();
+    if (m_isCurrent != wasCurrent)
+        emit currentItemChanged();
+}
+
+void Slide::updateFirst(bool first)
+{
+    if (m_isFirst != first) {
+        m_isFirst = first;
+        emit firstItemChanged();
     }
 }
 
 void Slide::setIsFirst(bool first)
 {
-    if (m_isFirst != first) {
-        m_isFirst = first;
-        emit isFirstChanged();
+    m_explicitFirst = true;
+    updateFirst(first);
+}
+
+void Slide::resetIsFirst()
+{
+    m_explicitFirst = false;
+    updateFirst(!m_backward);
+}
+
+void Slide::updateLast(bool last)
+{
+    if (m_isLast != last) {
+        m_isLast = last;
+        emit lastItemChanged();
     }
 }
 
 void Slide::setIsLast(bool last)
 {
-    if (m_isLast != last) {
-        m_isLast = last;
-        emit isLastChanged();
-    }
+    m_explicitLast = true;
+    updateLast(last);
+}
+
+void Slide::resetIsLast()
+{
+    m_explicitLast = false;
+    updateLast(!m_forward);
 }
 
 void Slide::setInCache(bool inCache)
@@ -92,58 +144,84 @@ void Slide::setKeepAlive(bool keepAlive)
     }
 }
 
-Slide *Slide::qmlAttachedProperties(QObject *object)
+Slideable::Slideable(QQuickItem *parent)
+    : Silica::Control(parent)
 {
-    return new Slide(object);
 }
 
-// Slideable implementation
-Slideable::Slideable(QQuickItem *parent)
-    : QQuickItem(parent)
+Slideable::~Slideable()
 {
+}
+
+QQuickItem *Slideable::currentItem() const
+{
+    return m_current ? m_current->item() : nullptr;
 }
 
 void Slideable::setCurrentItem(QQuickItem *item)
 {
-    if (m_currentItem != item) {
-        QQuickItem *oldItem = m_currentItem;
-        m_currentItem = item;
+    if (currentItem() == item)
+        return;
 
-        // Update slide properties for old and new items
-        if (oldItem) {
-            Slide *oldSlide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(oldItem, false));
-            if (oldSlide) {
-                oldSlide->setIsCurrent(false);
-            }
-        }
+    if (Slide *previous = m_current)
+        previous->setRoles(false, previous->isAlternate());
 
-        if (m_currentItem) {
-            Slide *newSlide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(m_currentItem, false));
-            if (newSlide) {
-                newSlide->setIsCurrent(true);
-                newSlide->setView(this);
-            }
-        }
-
-        updateSlideProperties();
-        emit currentItemChanged();
+    m_current = slideOf(item);
+    if (m_current) {
+        enter(m_current);
+        cache(item);
+        m_current->setRoles(true, m_current->isAlternate());
     }
+    emit currentItemChanged();
+}
+
+QQuickItem *Slideable::alternateItem() const
+{
+    return m_alternate ? m_alternate->item() : nullptr;
+}
+
+void Slideable::setAlternateItem(QQuickItem *item)
+{
+    if (alternateItem() == item)
+        return;
+
+    if (Slide *previous = m_alternate)
+        previous->setRoles(previous->isCurrent(), false);
+
+    m_alternate = slideOf(item);
+    if (m_alternate) {
+        m_cacheTimer.stop();
+        enter(m_alternate);
+        cache(item);
+        m_alternate->setRoles(m_alternate->isCurrent(), true);
+    } else {
+        m_cacheTimer.start(m_cacheExpiry, this);
+    }
+    emit alternateItemChanged();
+}
+
+void Slideable::enter(Slide *slide)
+{
+    slide->setView(this);
+    slide->updateOffset();
 }
 
 void Slideable::setFlow(Slide::Flow flow)
 {
-    if (m_flow != flow) {
-        m_flow = flow;
-        updateSlideProperties();
-        emit flowChanged();
-    }
+    if (m_flow == flow)
+        return;
+    m_flow = flow;
+    if (m_alternate)
+        m_alternate->updateOffset();
+    if (m_current)
+        m_current->updateOffset();
+    emit flowChanged();
 }
 
 void Slideable::setCacheSize(int size)
 {
     if (m_cacheSize != size) {
         m_cacheSize = size;
-        updateCache();
         emit cacheSizeChanged();
     }
 }
@@ -152,111 +230,53 @@ void Slideable::setCacheExpiry(int expiry)
 {
     if (m_cacheExpiry != expiry) {
         m_cacheExpiry = expiry;
+        if (m_cacheTimer.isActive())
+            m_cacheTimer.start(m_cacheExpiry, this);
         emit cacheExpiryChanged();
     }
 }
 
 void Slideable::cache(QQuickItem *item)
 {
-    if (item && !m_cachedItems.contains(item)) {
-        m_cachedItems.append(item);
+    Slide *slide = slideOf(item);
+    if (!slide)
+        return;
 
-        Slide *slide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(item, false));
-        if (slide) {
-            slide->setInCache(true);
-        }
+    m_cache.removeAll(slide);
+    m_cache.prepend(slide);
+    slide->setInCache(true);
 
-        updateCache();
-    }
-}
-
-void Slideable::componentComplete()
-{
-    QQuickItem::componentComplete();
-    updateSlideProperties();
-}
-
-void Slideable::itemChange(ItemChange change, const ItemChangeData &data)
-{
-    QQuickItem::itemChange(change, data);
-
-    if (change == ItemChildAddedChange || change == ItemChildRemovedChange) {
-        updateSlideProperties();
-    }
-}
-
-void Slideable::onCacheExpiry()
-{
-    evictExpiredItems();
-}
-
-void Slideable::updateSlideProperties()
-{
-    QList<QQuickItem*> children = childItems();
-
-    for (int i = 0; i < children.size(); ++i) {
-        QQuickItem *child = children[i];
-        Slide *slide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(child, false));
-        if (slide) {
-            slide->setView(this);
-
-            // Set backward/forward items
-            if (i > 0) {
-                slide->setBackward(children[i - 1]);
-            } else {
-                slide->setBackward(nullptr);
-            }
-
-            if (i < children.size() - 1) {
-                slide->setForward(children[i + 1]);
-            } else {
-                slide->setForward(nullptr);
-            }
-
-            // Set first/last flags
-            slide->setIsFirst(i == 0);
-            slide->setIsLast(i == children.size() - 1);
-
-            // Set exposed flag (simplified - could be more sophisticated)
-            bool exposed = (child == m_currentItem || m_cachedItems.contains(child));
-            slide->setIsExposed(exposed);
-        }
-    }
-}
-
-void Slideable::updateCache()
-{
-    // Remove excess cached items
-    while (m_cachedItems.size() > m_cacheSize) {
-        QQuickItem *item = m_cachedItems.takeFirst();
-        Slide *slide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(item, false));
-        if (slide) {
-            slide->setInCache(false);
-        }
-    }
-
-    // Start cache expiry timer
-    if (!m_cachedItems.isEmpty() && m_cacheExpiry > 0) {
+    // Nothing is dropped while two pages are on the screen.
+    if (!m_alternate && !m_cacheTimer.isActive())
         m_cacheTimer.start(m_cacheExpiry, this);
+}
+
+void Slideable::timerEvent(QTimerEvent *event)
+{
+    if (event->timerId() == m_cacheTimer.timerId()) {
+        m_cacheTimer.stop();
+        trimCache();
+    } else {
+        Silica::Control::timerEvent(event);
     }
 }
 
-void Slideable::evictExpiredItems()
+void Slideable::trimCache()
 {
-    QList<QQuickItem*> toRemove;
+    m_cache.removeAll(QPointer<Slide>());
 
-    for (QQuickItem *item : m_cachedItems) {
-        Slide *slide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(item, false));
-        if (slide && !slide->keepAlive()) {
-            toRemove.append(item);
-        }
+    QList<QPointer<Slide>> dropped;
+    for (int i = m_cache.count() - 1; i >= qMax(0, m_cacheSize); --i) {
+        if (m_cache.at(i) != m_current && m_cache.at(i) != m_alternate)
+            dropped.prepend(m_cache.takeAt(i));
     }
 
-    for (QQuickItem *item : toRemove) {
-        m_cachedItems.removeOne(item);
-        Slide *slide = qobject_cast<Slide*>(qmlAttachedPropertiesObject<Slide>(item, false));
-        if (slide) {
-            slide->setInCache(false);
+    // The handlers may destroy pages.
+    for (const QPointer<Slide> &slide : qAsConst(dropped)) {
+        if (slide && slide->inCache()) {
+            emit slide->remove();
+            if (slide)
+                slide->setInCache(false);
         }
     }
 }

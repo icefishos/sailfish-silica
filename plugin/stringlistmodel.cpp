@@ -20,11 +20,13 @@ void StringListModel::setPropertyName(const QString &name)
 void StringListModel::setStrings(const QStringList &strings)
 {
     if (m_strings != strings) {
+        const int count = m_strings.count();
         beginResetModel();
         m_strings = strings;
         endResetModel();
+        if (m_strings.count() != count)
+            emit countChanged();
         emit stringsChanged();
-        emit countChanged();
     }
 }
 

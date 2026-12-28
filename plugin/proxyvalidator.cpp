@@ -23,20 +23,26 @@ void ProxyValidator::setValidator(QValidator *validator)
     }
 }
 
+// Without strict validation wrong text can be entered, but isn't acceptable.
 QValidator::State ProxyValidator::validate(QString &input, int &pos) const
 {
-    if (!m_validator) {
-        return m_strictValidation ? Invalid : Acceptable;
+    if (!m_validator)
+        return Acceptable;
+
+    // Keyboards add a space after a number.
+    const bool number = qobject_cast<QIntValidator *>(m_validator) || qobject_cast<QDoubleValidator *>(m_validator);
+    if (m_strictValidation && number && pos == input.size()) {
+        input.remove(QLatin1Char(' '));
+        pos = input.size();
     }
 
-    QValidator::State state = m_validator->validate(input, pos);
+    QString text = input;
+    int position = pos;
+    const State state = m_validator->validate(text, position);
+    if (state == Invalid && !m_strictValidation)
+        return Intermediate;
 
-    if (m_strictValidation) {
-        // Map Intermediate to Invalid when strict validation is enabled
-        if (state == Intermediate) {
-            return Invalid;
-        }
-    }
-
+    input = text;
+    pos = position;
     return state;
 }

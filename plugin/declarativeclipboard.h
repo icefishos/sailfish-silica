@@ -14,7 +14,7 @@ class DeclarativeClipboard : public QObject
 public:
     explicit DeclarativeClipboard(QObject *parent = nullptr);
     QString text() const;
-    void setText(const QString &t);
+    void setText(const QString &text);
     bool hasText() const;
 
 Q_SIGNALS:
@@ -22,8 +22,7 @@ Q_SIGNALS:
     void hasTextChanged();
 
 private:
-    QString m_text;
-    bool m_hasText = false;
+    void onDataChanged();
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVECLIPBOARD_H

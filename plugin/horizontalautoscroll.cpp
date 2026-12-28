@@ -2,22 +2,28 @@
 
 #include "horizontalautoscroll.h"
 
-HorizontalAutoScroll::HorizontalAutoScroll(QObject *parent)
-    : AutoScroll(parent)
-{
-}
+#include <QQmlInfo>
 
 HorizontalAutoScroll *HorizontalAutoScroll::qmlAttachedProperties(QObject *object)
 {
-    return new HorizontalAutoScroll(object);
+    if (auto *item = qobject_cast<QQuickItem *>(object))
+        return new HorizontalAutoScroll(item);
+    qmlInfo(object) << "HorizontalAutoScroll is for items";
+    return nullptr;
 }
 
-void HorizontalAutoScroll::setLeftMargin(qreal v)
+void HorizontalAutoScroll::setLeftMargin(qreal margin)
 {
-    if (!qFuzzyCompare(m_leftMargin, v)) { m_leftMargin = v; emit leftMarginChanged(); }
+    if (m_marginBefore != margin) {
+        m_marginBefore = margin;
+        emit leftMarginChanged();
+    }
 }
 
-void HorizontalAutoScroll::setRightMargin(qreal v)
+void HorizontalAutoScroll::setRightMargin(qreal margin)
 {
-    if (!qFuzzyCompare(m_rightMargin, v)) { m_rightMargin = v; emit rightMarginChanged(); }
+    if (m_marginAfter != margin) {
+        m_marginAfter = margin;
+        emit rightMarginChanged();
+    }
 }

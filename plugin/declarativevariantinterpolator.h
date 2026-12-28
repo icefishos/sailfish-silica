@@ -5,10 +5,6 @@
 
 #include <QObject>
 #include <QVariant>
-#include <QColor>
-#include <QPointF>
-#include <QSizeF>
-#include <QRectF>
 
 class DeclarativeVariantInterpolator : public QObject
 {
@@ -37,7 +33,6 @@ Q_SIGNALS:
 
 private:
     void updateValue();
-    QVariant interpolate(const QVariant &from, const QVariant &to, qreal progress);
 
     QVariant m_from;
     QVariant m_to;

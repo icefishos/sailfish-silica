@@ -11,9 +11,9 @@ class DeclarativeFocusBehavior : public QObject
 
 public:
     enum FocusBehavior {
-        NoFocus = 0,
-        FocusOnTap = 1,
-        FocusOnPress = 2
+        ClearItemFocus,
+        ClearPageFocus,
+        KeepFocus
     };
     Q_ENUM(FocusBehavior)
 

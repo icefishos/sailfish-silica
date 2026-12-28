@@ -3,9 +3,12 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DRAGDETECTORITEM_H
 #define SAILFISH_SILICA_PLUGIN_DRAGDETECTORITEM_H
 
-#include <QQuickItem>
 #include <QPointF>
+#include <QPointer>
+#include <QQuickItem>
 
+// Watches the drags in its children, and tells when they go where the flickable cannot follow
+// because it is at its end.
 class DragDetectorItem : public QQuickItem
 {
     Q_OBJECT
@@ -29,24 +32,21 @@ Q_SIGNALS:
     void verticalDragUnusedChanged();
 
 protected:
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void touchEvent(QTouchEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override { handleMouse(event); }
+    void mouseMoveEvent(QMouseEvent *event) override { handleMouse(event); }
+    void mouseReleaseEvent(QMouseEvent *event) override { handleMouse(event); }
+    void mouseUngrabEvent() override { reset(); }
+    bool childMouseEventFilter(QQuickItem *item, QEvent *event) override;
 
 private:
-    void handlePress(const QPointF &pos);
-    void handleMove(const QPointF &pos);
-    void handleRelease();
-    void updateDragUnused();
+    void handleMouse(QMouseEvent *event);
+    void setHorizontalDragUnused(bool unused);
+    void setVerticalDragUnused(bool unused);
 
-    QQuickItem *m_flickable = nullptr;
-    QPointF m_pressPos;
-    QPointF m_lastPos;
-    bool m_dragging = false;
+    QPointer<QQuickItem> m_flickable;
+    QPointF m_pressPosition;
     bool m_horizontalDragUnused = false;
     bool m_verticalDragUnused = false;
-    static constexpr qreal DRAG_THRESHOLD = 10.0;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DRAGDETECTORITEM_H

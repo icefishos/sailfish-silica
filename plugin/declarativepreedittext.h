@@ -9,6 +9,7 @@
 
 class QQuickItem;
 
+// The text of the editor it is in, together with what the keyboard is still composing.
 class DeclarativePreeditText : public QObject, public QQmlParserStatus
 {
     Q_OBJECT
@@ -18,23 +19,17 @@ class DeclarativePreeditText : public QObject, public QQmlParserStatus
 public:
     explicit DeclarativePreeditText(QObject *parent = nullptr);
 
-    QString text() const { return m_text; }
+    QString text() const;
     void setText(const QString &text);
 
-    void classBegin() override {}
-    void componentComplete() override;
+    void classBegin() override;
+    void componentComplete() override {}
 
 Q_SIGNALS:
     void textChanged();
 
 private:
-    void detectParentEditor();
-    void handleFocusChanged();
-    void updatePreeditText();
-
-    QString m_text;
-    QPointer<QQuickItem> m_parentEditor;
-    bool m_recursionGuard = false;
+    QPointer<QQuickItem> m_editor;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEPREEDITTEXT_H

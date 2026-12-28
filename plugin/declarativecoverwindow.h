@@ -3,50 +3,51 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVECOVERWINDOW_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVECOVERWINDOW_H
 
+#include <QPointer>
 #include <QQuickWindow>
-#include <QSize>
 
-class DeclarativeCover;
+#include "declarativecover.h"
+
+class DeclarativeWindow;
 
 class DeclarativeCoverWindow : public QQuickWindow
 {
     Q_OBJECT
-    Q_PROPERTY(QSize coverSize READ coverSize WRITE setCoverSize NOTIFY coverSizeChanged)
-    Q_PROPERTY(bool visible READ isVisible WRITE setVisible NOTIFY visibleChanged)
-    Q_PROPERTY(QObject* mainWindow READ mainWindow WRITE setMainWindow NOTIFY mainWindowChanged)
-    Q_PROPERTY(DeclarativeCover* cover READ cover WRITE setCover NOTIFY coverChanged)
+    Q_PROPERTY(DeclarativeCover *cover READ cover WRITE setCover NOTIFY coverChanged)
+    Q_PROPERTY(QObject *mainWindow READ mainWindow WRITE setMainWindow NOTIFY mainWindowChanged)
 
 public:
     explicit DeclarativeCoverWindow(QWindow *parent = nullptr);
+    ~DeclarativeCoverWindow() override;
 
-    QSize coverSize() const { return m_coverSize; }
-    void setCoverSize(const QSize &size);
+    DeclarativeCover *cover() const { return m_cover; }
+    void setCover(DeclarativeCover *cover);
 
-    QObject* mainWindow() const { return m_mainWindow; }
-    void setMainWindow(QObject *w);
+    QObject *mainWindow() const;
+    void setMainWindow(QObject *window);
 
-    DeclarativeCover* cover() const { return m_cover; }
-    void setCover(DeclarativeCover *c) { if (m_cover != c) { m_cover = c; emit coverChanged(); } }
+    // How a window property names another window.
+    static QVariant windowReference(QWindow *window);
 
-    Q_INVOKABLE void setContentSize(qreal w, qreal h);
+public Q_SLOTS:
+    void setContentSize(qreal w, qreal h);
+    void updateWindowProperties();
 
 Q_SIGNALS:
-    void coverSizeChanged();
-    void visibleChanged();
     void mainWindowChanged();
     void coverChanged();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
-    void showEvent(QShowEvent *event) override;
-    void hideEvent(QHideEvent *event) override;
+
+private Q_SLOTS:
+    void coverDestroyed();
+    void updateCoverVisibility(bool visible);
 
 private:
-    void updateGeometry();
-    void syncWithMainWindow();
+    void hideCoverOfVisibleWindow();
 
-    QSize m_coverSize;
-    QWindow *m_mainWindow = nullptr;
+    QPointer<DeclarativeWindow> m_mainWindow;
     DeclarativeCover *m_cover = nullptr;
 };
 

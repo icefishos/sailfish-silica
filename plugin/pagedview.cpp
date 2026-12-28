@@ -1,113 +1,182 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "pagedview.h"
-#include <QQmlEngine>
-#include <QQmlContext>
-#include <QQmlComponent>
+
+#include <silicascreen.h>
+#include <silicatheme.h>
+
+#include <QGuiApplication>
+#include <QJSValue>
 #include <QMouseEvent>
-#include <QPropertyAnimation>
-#include <QTimer>
-#include <QtMath>
+#include <QQmlContext>
+#include <QQuickWindow>
+#include <QStyleHints>
+#include <QTouchDevice>
+#include <utility>
+
+#include <private/qguiapplication_p.h>
 #include <private/qqmldelegatemodel_p.h>
+#include <private/qquickitem_p.h>
+#include <private/qquickwindow_p.h>
+
+namespace {
+
+// A finger resting this long before it is lifted does not throw the page.
+const int RestTime = 100;
+const int VelocitySamples = 3;
+const qreal MinimumDurationFactor = 0.3;
+
+// Focus stays with the page that had it when another one is shown.
+class PagedViewContentItem : public QQuickItem
+{
+public:
+    explicit PagedViewContentItem(QQuickItem *parent)
+        : QQuickItem(parent)
+    {
+        setFlag(ItemIsFocusScope);
+    }
+};
+
+PagedViewAttached *attached(QQuickItem *item, bool create = true)
+{
+    return item ? qobject_cast<PagedViewAttached *>(qmlAttachedPropertiesObject<PagedView>(item, create)) : nullptr;
+}
+
+bool hasVelocity(QMouseEvent *event)
+{
+    return QGuiApplicationPrivate::mouseEventCaps(event) & QTouchDevice::Velocity;
+}
+
+}
 
 PagedView::PagedView(QQuickItem *parent)
     : Silica::Control(parent)
-    , m_delegateModel(nullptr)
-    , m_animation(nullptr)
-    , m_flicking(false)
-    , m_layoutDirty(true)
+    , m_contentItem(new PagedViewContentItem(this))
+    , m_dragThreshold(QGuiApplication::styleHints()->startDragDistance())
+    , m_moveDragThreshold(Silica::Screen::instance()->width() / 6)
+    , m_easing(QEasingCurve::OutQuad)
+    , m_deceleration(1500 * Silica::Theme::instance()->pixelRatio())
 {
-    connect(&m_polishTimer, &QTimer::timeout, this, &PagedView::updatePolish);
-    m_polishTimer.setSingleShot(true);
+    QQmlEngine::setObjectOwnership(m_contentItem, QQmlEngine::CppOwnership);
+    m_contentItem->setFocus(true);
+    setFlag(ItemIsFocusScope);
+    setAcceptedMouseButtons(Qt::LeftButton);
+    setFiltersChildMouseEvents(true);
+
+    m_animation.setStartValue(qreal(0));
+    m_animation.setEndValue(qreal(1));
+    connect(&m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        if (m_animation.state() == QAbstractAnimation::Running)
+            updateMove(value.toReal());
+    });
+    connect(&m_animation, &QVariantAnimation::finished, this, &PagedView::finishMove);
 }
 
 PagedView::~PagedView()
 {
-    destroyContentItem();
-    if (m_delegateModel) {
-        delete m_delegateModel;
-        m_delegateModel = nullptr;
+    m_animation.disconnect(this);
+    for (QQuickItem *item : { m_currentItem, m_nextItem }) {
+        if (item)
+            QQuickItemPrivate::get(item)->removeItemChangeListener(this, QQuickItemPrivate::Geometry);
     }
-    if (m_animation) {
-        delete m_animation;
-    }
+    if (m_model)
+        m_model->disconnect(this);
+    delete m_delegateModel;
 }
 
-void PagedView::setModel(const QVariant &model)
+PagedViewAttached *PagedView::qmlAttachedProperties(QObject *object)
 {
-    if (m_model != model) {
-        m_model = model;
-        emit modelChanged();
+    auto *item = qobject_cast<QQuickItem *>(object);
+    return item ? new PagedViewAttached(item) : nullptr;
+}
 
-        if (m_delegateModel) {
+// Properties
+
+void PagedView::setModel(const QVariant &variant)
+{
+    const QVariant model = variant.userType() == qMetaTypeId<QJSValue>()
+            ? variant.value<QJSValue>().toVariant() : variant;
+    if (m_modelSet && m_modelVariant == model)
+        return;
+
+    m_modelVariant = model;
+    m_modelSet = true;
+
+    auto *instanceModel = qobject_cast<QQmlInstanceModel *>(qvariant_cast<QObject *>(model));
+    if (instanceModel || !m_delegateModel) {
+        releaseAll();
+        if (m_model)
+            m_model->disconnect(this);
+        m_changes.clear();
+        m_incubating = false;
+        m_count = 0;
+
+        if (instanceModel) {
+            m_model = instanceModel;
             delete m_delegateModel;
             m_delegateModel = nullptr;
-        }
-
-        // Create QQmlDelegateModel if we have a valid model
-        if (m_model.isValid()) {
-            QQmlContext *context = qmlContext(this);
-            if (context) {
-                m_delegateModel = new QQmlDelegateModel(context, this);
-                m_delegateModel->setModel(m_model);
-
-                // Connect to model signals
-                connect(m_delegateModel, &QQmlDelegateModel::countChanged, this, &PagedView::onModelCountChanged);
-
-                m_count = m_delegateModel->count();
-            } else {
-                // Fallback for when context is not available
-                if (m_model.type() == QVariant::List) {
-                    m_count = m_model.toList().size();
-                } else if (m_model.canConvert<int>()) {
-                    m_count = m_model.toInt();
-                } else {
-                    m_count = 0;
-                }
-            }
-            emit countChanged();
+            m_count = instanceModel->count();
         } else {
-            m_count = 0;
-            emit countChanged();
+            m_delegateModel = new QQmlDelegateModel(qmlContext(this));
+            m_delegateModel->setDelegate(m_delegate);
+            m_model = m_delegateModel;
         }
-
-        updateLayout();
+        connect(m_model, &QQmlInstanceModel::createdItem, this, &PagedView::createdItem);
+        connect(m_model, &QQmlInstanceModel::initItem, this, &PagedView::initItem);
+        connect(m_model, &QQmlInstanceModel::modelUpdated, this, &PagedView::modelUpdated);
+        if (m_delegateModel && isComponentComplete())
+            m_delegateModel->componentComplete();
     }
+    if (!instanceModel)
+        m_delegateModel->setModel(model);
+
+    if (isComponentComplete())
+        updateItems();
+    emit modelChanged();
 }
 
 void PagedView::setDelegate(QQmlComponent *delegate)
 {
     if (m_delegate != delegate) {
         m_delegate = delegate;
+        if (m_delegateModel)
+            m_delegateModel->setDelegate(delegate);
         emit delegateChanged();
-        updateLayout();
     }
 }
 
 void PagedView::setDirection(Direction direction)
 {
-    if (m_direction != direction) {
-        m_direction = direction;
-        emit directionChanged();
-        updateLayout();
+    if (m_direction == direction)
+        return;
+
+    m_direction = direction;
+    for (const CachedItem &cached : qAsConst(m_cache)) {
+        if (PagedViewAttached *properties = attached(cached.item))
+            properties->inheritDirection(direction);
     }
+    for (QQuickItem *item : { m_currentItem, m_nextItem }) {
+        if (PagedViewAttached *properties = attached(item))
+            properties->inheritDirection(direction);
+    }
+    emit directionChanged();
 }
 
-void PagedView::setHorizontalAlignment(Qt::Alignment alignment)
+void PagedView::setHorizontalAlignment(HorizontalAlignment alignment)
 {
     if (m_horizontalAlignment != alignment) {
         m_horizontalAlignment = alignment;
         emit horizontalAlignmentChanged();
-        updateLayout();
+        polish();
     }
 }
 
-void PagedView::setVerticalAlignment(Qt::Alignment alignment)
+void PagedView::setVerticalAlignment(VerticalAlignment alignment)
 {
     if (m_verticalAlignment != alignment) {
         m_verticalAlignment = alignment;
         emit verticalAlignmentChanged();
-        updateLayout();
+        polish();
     }
 }
 
@@ -116,40 +185,22 @@ void PagedView::setWrapMode(WrapMode mode)
     if (m_wrapMode != mode) {
         m_wrapMode = mode;
         emit wrapModeChanged();
-        updateLayout();
     }
 }
 
 void PagedView::setHorizontalSpacing(qreal spacing)
 {
-    if (!qFuzzyCompare(m_horizontalSpacing, spacing)) {
+    if (m_horizontalSpacing != spacing) {
         m_horizontalSpacing = spacing;
         emit horizontalSpacingChanged();
-        updateLayout();
     }
 }
 
 void PagedView::setVerticalSpacing(qreal spacing)
 {
-    if (!qFuzzyCompare(m_verticalSpacing, spacing)) {
+    if (m_verticalSpacing != spacing) {
         m_verticalSpacing = spacing;
         emit verticalSpacingChanged();
-        updateLayout();
-    }
-}
-
-void PagedView::setCurrentIndex(int index)
-{
-    if (m_currentIndex != index && index >= -1 && index < m_count) {
-        int oldIndex = m_currentIndex;
-        m_currentIndex = index;
-        emit currentIndexChanged();
-
-        if (m_currentIndex >= 0) {
-            moveTo(m_currentIndex, Immediate);
-        }
-
-        updateCurrentItem();
     }
 }
 
@@ -157,6 +208,8 @@ void PagedView::setInteractive(bool interactive)
 {
     if (m_interactive != interactive) {
         m_interactive = interactive;
+        if (!m_interactive && m_pressed)
+            endDrag(nullptr);
         emit interactiveChanged();
     }
 }
@@ -190,507 +243,812 @@ void PagedView::setCacheSize(int size)
     if (m_cacheSize != size) {
         m_cacheSize = size;
         emit cacheSizeChanged();
-        updateLayout();
+        m_itemsDirty = true;
+        polish();
     }
 }
 
-void PagedView::setContentOffset(qreal offset)
+QList<QObject *> PagedView::exposedItems() const
 {
-    if (!qFuzzyCompare(m_contentOffset, offset)) {
-        m_contentOffset = offset;
-        updateItemPositions();
-        emit contentOffsetChanged();
-    }
+    QList<QObject *> items;
+    if (m_currentItem)
+        items.append(m_currentItem);
+    if (m_nextItem)
+        items.append(m_nextItem);
+    return items;
 }
 
-QQmlListProperty<QObject> PagedView::exposedItems()
+QQuickItem *PagedView::itemAt(int index) const
 {
-    return QQmlListProperty<QObject>(this, &m_exposedItems);
-}
-
-void PagedView::moveTo(int index, int transition)
-{
-    if (index >= 0 && index < m_count && index != m_currentIndex) {
-        qreal targetPosition = calculateItemPosition(index);
-
-        if (transition == Immediate) {
-            setContentOffset(targetPosition);
-            setCurrentIndex(index);
-        } else {
-            if (!m_animation) {
-                m_animation = new QPropertyAnimation(this, "contentOffset", this);
-                connect(m_animation, &QPropertyAnimation::finished, this, &PagedView::onAnimationFinished);
-            }
-
-            m_animation->setDuration(m_moveDuration);
-            m_animation->setStartValue(m_contentOffset);
-            m_animation->setEndValue(targetPosition);
-            m_animation->start();
-
-            m_moving = true;
-            emit movingChanged();
+    if (m_model && index >= 0 && index < m_count) {
+        for (QQuickItem *item : { m_currentItem, m_nextItem }) {
+            if (item && m_model->indexOf(item, const_cast<PagedView *>(this)) == index)
+                return item;
         }
-    }
-}
-
-QQuickItem *PagedView::itemAt(int index)
-{
-    if (index >= 0 && index < m_items.size()) {
-        return m_items[index];
     }
     return nullptr;
 }
 
-PagedViewAttached *PagedView::qmlAttachedProperties(QObject *object)
+void PagedView::moveTo(int index, Transition transition)
 {
-    return new PagedViewAttached(object);
+    QQuickItem *const oldItem = m_currentItem;
+    const int oldIndex = m_currentIndex;
+    const int oldCount = m_count;
+    const bool wasMoving = m_moving;
+
+    if (isComponentComplete())
+        applyChanges();
+    if (index >= 0 && (m_count <= 0 || index < m_count) && index != m_currentIndex) {
+        m_forward = m_currentIndex < index;
+        m_currentIndex = index;
+    }
+
+    // Otherwise the item follows once the view stands still.
+    if (!m_moving) {
+        const bool forward = m_forward;
+        m_forward = true;
+        QQuickItem *item = acquireItem(m_currentIndex);
+        if (item && item == m_currentItem)
+            m_model->release(item);
+        else if (item || m_currentItem)
+            replaceCurrentItem(item, forward, transition == Animated);
+    }
+
+    if (m_moving != wasMoving)
+        emit movingChanged();
+    if (m_count != oldCount)
+        emit countChanged();
+    if (m_currentIndex != oldIndex)
+        emit currentIndexChanged();
+    if (m_currentItem != oldItem)
+        emit currentItemChanged();
+    updatePositions();
+    emit exposedItemsChanged();
 }
+
+// Model
+
+QQuickItem *PagedView::acquireItem(int index)
+{
+    if (!m_model || index < 0 || index >= m_model->count())
+        return nullptr;
+
+    m_creatingCurrentItem = true;
+    QObject *object = m_model->object(index, QQmlIncubator::AsynchronousIfNested);
+    m_creatingCurrentItem = false;
+
+    auto *item = qobject_cast<QQuickItem *>(object);
+    if (object && !item)
+        m_model->release(object);
+    return item;
+}
+
+void PagedView::initItem(int index, QObject *object)
+{
+    auto *item = qobject_cast<QQuickItem *>(object);
+    if (!item)
+        return;
+
+    item->setFlag(ItemIsFocusScope);
+    item->setParentItem(m_contentItem);
+    if (PagedViewAttached *properties = attached(item)) {
+        properties->setView(this);
+        QQuickItemPrivate::get(item)->setCulled(true);
+        properties->setExposed(false);
+        properties->setCurrentItem(index == m_currentIndex);
+        properties->setContentSize(m_contentItem->size());
+        properties->inheritDirection(m_direction);
+    }
+}
+
+void PagedView::createdItem(int index, QObject *object)
+{
+    auto *item = qobject_cast<QQuickItem *>(object);
+    if (!item)
+        return;
+
+    for (CachedItem &cached : m_cache) {
+        if (cached.index != index)
+            continue;
+        if (!cached.item) {
+            m_incubating = false;
+            cached.item = item;
+            m_model->object(index);
+            // One is created at a time, go on with the rest
+            m_itemsDirty = true;
+            polish();
+        }
+        return;
+    }
+
+    if (!m_creatingCurrentItem && !m_currentItem && index == m_currentIndex) {
+        m_model->object(index);
+        replaceCurrentItem(item, false, false);
+        emit currentItemChanged();
+        emit exposedItemsChanged();
+    }
+}
+
+void PagedView::modelUpdated(const QQmlChangeSet &changes, bool reset)
+{
+    if (reset) {
+        const int oldCount = m_count;
+        const int oldIndex = m_currentIndex;
+        m_changes.clear();
+        m_count = m_model ? m_model->count() : 0;
+        if (oldCount > 0)
+            m_currentIndex = qMax(0, qMin(m_currentIndex, m_count - 1));
+        releaseCache();
+        if (m_count != oldCount)
+            emit countChanged();
+        if (m_currentIndex != oldIndex)
+            emit currentIndexChanged();
+    } else {
+        m_changes.apply(changes);
+    }
+    m_itemsDirty = true;
+    polish();
+}
+
+// Bring the indexes in line with what the model has told since the last time.
+void PagedView::applyChanges()
+{
+    const QQmlChangeSet changes = m_changes;
+    m_changes.clear();
+
+    int movedId = -1;
+    int movedOffset = 0;
+    for (const QQmlChangeSet::Change &removed : changes.removes()) {
+        if (m_currentIndex >= removed.end()) {
+            m_currentIndex -= removed.count;
+        } else if (m_currentIndex >= removed.index) {
+            if (removed.isMove() && movedId == -1) {
+                movedId = removed.moveId;
+                movedOffset = removed.offset + m_currentIndex - removed.index;
+            }
+            m_currentIndex = removed.index;
+            m_forward = true;
+        }
+        m_count -= removed.count;
+
+        for (int i = m_cache.count() - 1; i >= 0; --i) {
+            if (m_cache.at(i).index >= removed.end()) {
+                m_cache[i].index -= removed.count;
+            } else if (m_cache.at(i).index >= removed.index) {
+                const CachedItem cached = m_cache.takeAt(i);
+                if (cached.item)
+                    releaseItem(cached.item);
+                else
+                    m_incubating = false;
+            }
+        }
+    }
+
+    for (const QQmlChangeSet::Change &inserted : changes.inserts()) {
+        if (inserted.isMove() && inserted.moveId == movedId
+                && movedOffset >= inserted.offset && movedOffset < inserted.offset + inserted.count) {
+            m_currentIndex = inserted.index + movedOffset - inserted.offset;
+            movedId = -1;
+        } else if (inserted.index <= m_currentIndex && m_currentIndex < m_count) {
+            m_currentIndex += inserted.count;
+        }
+        m_count += inserted.count;
+        for (CachedItem &cached : m_cache) {
+            if (cached.index >= inserted.index)
+                cached.index += inserted.count;
+        }
+    }
+}
+
+void PagedView::releaseItem(QQuickItem *item)
+{
+    if (!m_model || !item)
+        return;
+
+    const QQmlInstanceModel::ReleaseFlags flags = m_model->release(item);
+    if (flags & QQmlInstanceModel::Referenced) {
+        updateAttached(item);
+    } else if (!(flags & QQmlInstanceModel::Destroyed)) {
+        // Package and object models keep their items
+        QQuickItemPrivate::get(item)->setCulled(true);
+        if (PagedViewAttached *properties = attached(item)) {
+            properties->setExposed(false);
+            properties->setCurrentItem(false);
+            properties->setView(nullptr);
+        }
+        item->setParentItem(nullptr);
+        QQuickItemPrivate::get(item)->setCulled(false);
+    }
+}
+
+void PagedView::releaseCache()
+{
+    const QVector<CachedItem> cache = std::exchange(m_cache, {});
+    m_incubating = false;
+    for (const CachedItem &cached : cache)
+        releaseItem(cached.item);
+}
+
+void PagedView::releaseAll()
+{
+    stopAnimation();
+    releaseCache();
+    QQuickItem *items[] = { std::exchange(m_currentItem, nullptr), std::exchange(m_nextItem, nullptr) };
+    for (QQuickItem *item : items) {
+        if (item) {
+            QQuickItemPrivate::get(item)->removeItemChangeListener(this, QQuickItemPrivate::Geometry);
+            releaseItem(item);
+        }
+    }
+    m_distance = 0;
+    setMoving(false);
+}
+
+void PagedView::cacheItem(int index)
+{
+    if (m_incubating || m_moving)
+        return;
+
+    for (const CachedItem &cached : qAsConst(m_cache)) {
+        if (cached.index == index)
+            return;
+    }
+
+    m_cache.append({ nullptr, index });
+    QObject *object = m_model->object(index, QQmlIncubator::Asynchronous);
+    if (!object) {
+        m_incubating = true;
+        return;
+    }
+    for (CachedItem &cached : m_cache) {
+        if (cached.index != index)
+            continue;
+        // It may have come through createdItem() already
+        if (cached.item) {
+            m_model->release(object);
+        } else {
+            cached.item = qobject_cast<QQuickItem *>(object);
+            if (!cached.item)
+                m_model->release(object);
+        }
+        break;
+    }
+}
+
+// Layout
 
 void PagedView::componentComplete()
 {
+    if (m_delegateModel)
+        m_delegateModel->componentComplete();
+    updateItems();
+    updatePositions();
     Silica::Control::componentComplete();
-    createContentItem();
-    updateLayout();
+}
+
+void PagedView::updatePolish()
+{
+    Silica::Control::updatePolish();
+    if (m_itemsDirty)
+        updateItems();
+    updatePositions();
+}
+
+void PagedView::itemChange(ItemChange change, const ItemChangeData &data)
+{
+    Silica::Control::itemChange(change, data);
+    if (change == ItemVisibleHasChanged && !data.boolValue && m_animation.state() == QAbstractAnimation::Running) {
+        stopAnimation();
+        finishMove();
+    }
 }
 
 void PagedView::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     Silica::Control::geometryChanged(newGeometry, oldGeometry);
-    m_layoutDirty = true;
-    updateLayout();
+    m_contentItem->setSize(newGeometry.size());
+    m_sizeDirty = true;
+    polish();
+}
+
+void PagedView::itemGeometryChanged(QQuickItem *, QQuickGeometryChange change, const QRectF &)
+{
+    if (change.sizeChange())
+        polish();
+}
+
+void PagedView::updateItems()
+{
+    QQuickItem *const oldItem = m_currentItem;
+    const int oldIndex = m_currentIndex;
+    const int oldCount = m_count;
+    const bool wasMoving = m_moving;
+    const bool animate = m_hadModel;
+
+    m_hadModel = m_hadModel || m_modelSet;
+    m_itemsDirty = false;
+    applyChanges();
+
+    m_count = m_model ? m_model->count() : 0;
+    if ((m_count > 0 || oldCount > 0) && m_currentIndex >= m_count) {
+        m_currentIndex = qMax(0, m_count - 1);
+        m_forward = false;
+    }
+
+    if (!m_moving) {
+        const bool forward = m_forward;
+        m_forward = true;
+        QQuickItem *item = acquireItem(m_currentIndex);
+        if (item && item == m_currentItem)
+            m_model->release(item);
+        else if (item || m_currentItem)
+            replaceCurrentItem(item, forward, animate);
+    }
+    updateCache();
+
+    if (m_count != oldCount)
+        emit countChanged();
+    if (m_currentIndex != oldIndex)
+        emit currentIndexChanged();
+    if (m_currentItem != oldItem)
+        emit currentItemChanged();
+    if (m_moving != wasMoving)
+        emit movingChanged();
+    emit exposedItemsChanged();
+}
+
+// Keeps the items around the current one, nearest first.
+void PagedView::updateCache()
+{
+    const int size = qMin(m_cacheSize, m_count);
+    if (!m_model || size <= 0) {
+        releaseCache();
+        return;
+    }
+
+    // Counted from one round further, to stay positive before the first item
+    const int current = m_currentIndex + m_count;
+    int first = current - (size - 1) / 2;
+    if (!(m_wrapMode & WrapBegin))
+        first = qMax(first, m_count);
+    int last = first + size - 1;
+    if (!(m_wrapMode & WrapEnd) && last >= 2 * m_count) {
+        last = 2 * m_count - 1;
+        first = last - size + 1;
+    }
+
+    for (int before = current, after = current + 1; before >= first || after <= last; --before, ++after) {
+        if (before >= first)
+            cacheItem(before % m_count);
+        if (after <= last)
+            cacheItem(after % m_count);
+    }
+
+    for (int i = m_cache.count() - 1; i >= 0; --i) {
+        const int index = m_cache.at(i).index;
+        if ((index + m_count >= first && index + m_count <= last) || (index + 2 * m_count <= last)
+                || (index >= first && index <= last)) {
+            continue;
+        }
+        const CachedItem cached = m_cache.takeAt(i);
+        if (cached.item) {
+            releaseItem(cached.item);
+        } else {
+            m_model->cancel(index);
+            m_incubating = false;
+        }
+    }
+}
+
+void PagedView::updatePositions()
+{
+    if (m_sizeDirty) {
+        m_sizeDirty = false;
+        const QSizeF size = m_contentItem->size();
+        for (QQuickItem *item : { m_currentItem, m_nextItem }) {
+            if (PagedViewAttached *properties = attached(item))
+                properties->setContentSize(size);
+        }
+        for (const CachedItem &cached : qAsConst(m_cache)) {
+            if (PagedViewAttached *properties = attached(cached.item))
+                properties->setContentSize(size);
+        }
+    }
+    if (m_currentItem)
+        positionItem(m_currentItem, m_distance);
+    if (m_nextItem)
+        positionItem(m_nextItem, nextItemOffset());
+}
+
+void PagedView::positionItem(QQuickItem *item, qreal offset)
+{
+    const QPointF moved = isVertical(m_moveDirection) ? QPointF(0, offset) : QPointF(offset, 0);
+
+    qreal x = 0;
+    if (m_horizontalAlignment == AlignRight)
+        x = m_contentItem->width() - item->width();
+    else if (m_horizontalAlignment == AlignHCenter)
+        x = qRound((m_contentItem->width() - item->width()) / 2);
+    item->setX(x + moved.x());
+
+    qreal y = 0;
+    if (m_verticalAlignment == AlignBottom)
+        y = m_contentItem->height() - item->height();
+    else if (m_verticalAlignment == AlignVCenter)
+        y = qRound((m_contentItem->height() - item->height()) / 2);
+    item->setY(y + moved.y());
+}
+
+void PagedView::updateAttached(QQuickItem *item)
+{
+    if (PagedViewAttached *properties = attached(item)) {
+        const bool exposed = item == m_currentItem || item == m_nextItem;
+        QQuickItemPrivate::get(item)->setCulled(!exposed);
+        properties->setExposed(exposed);
+        properties->setCurrentItem(item == m_currentItem);
+        properties->setContentSize(m_contentItem->size());
+    }
+}
+
+qreal PagedView::extent() const
+{
+    return isVertical(m_moveDirection) ? m_contentItem->height() : m_contentItem->width();
+}
+
+qreal PagedView::dragLimit() const
+{
+    return extent() + (isVertical(m_moveDirection) ? m_verticalSpacing : m_horizontalSpacing);
+}
+
+qreal PagedView::nextItemOffset() const
+{
+    return m_distance + (m_distance <= 0 ? extent() : -extent());
+}
+
+void PagedView::setDistance(qreal distance)
+{
+    if (m_distance == distance)
+        return;
+
+    m_distance = distance;
+    emit distanceChanged();
+    if (m_currentItem)
+        positionItem(m_currentItem, m_distance);
+    if (m_nextItem)
+        positionItem(m_nextItem, nextItemOffset());
+}
+
+// Movement
+
+qint64 PagedView::timestamp(QMouseEvent *event) const
+{
+    return event->timestamp() != 0 ? qint64(event->timestamp()) : m_timer.elapsed();
+}
+
+bool PagedView::startPress(QMouseEvent *event)
+{
+    if (!m_interactive || m_count <= 1 || !contains(mapFromScene(event->windowPos())))
+        return false;
+
+    m_pressed = true;
+    m_dragging = false;
+    m_pressPosition = event->windowPos();
+    m_lastPosition = m_pressPosition;
+    m_lastTimestamp = event->timestamp();
+    m_timer.start();
+    setKeepMouseGrab(false);
+
+    PagedViewAttached *properties = m_moving ? nullptr : attached(m_currentItem);
+    m_moveDirection = properties ? properties->direction() : m_direction;
+    return true;
 }
 
 void PagedView::mousePressEvent(QMouseEvent *event)
 {
-    if (m_interactive) {
-        m_pressPos = event->pos();
-        m_lastPos = m_pressPos;
-        m_dragging = false;
-        stopFlickAnimation();
-    }
-    Silica::Control::mousePressEvent(event);
+    if (!startPress(event))
+        event->ignore();
 }
 
 void PagedView::mouseMoveEvent(QMouseEvent *event)
 {
-    if (m_interactive && !m_pressPos.isNull()) {
-        QPointF delta = event->pos() - m_pressPos;
-        qreal distance = qSqrt(delta.x() * delta.x() + delta.y() * delta.y());
-
-        if (!m_dragging && distance > m_dragThreshold) {
-            m_dragging = true;
-            emit draggingChanged();
-        }
-
-        if (m_dragging) {
-            handleDragMove(event->pos());
-        }
-
-        m_lastPos = event->pos();
-    }
-    Silica::Control::mouseMoveEvent(event);
+    drag(event);
 }
 
 void PagedView::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (m_interactive && m_dragging) {
-        handleDragEnd(event->pos());
-        m_dragging = false;
+    endDrag(event);
+}
+
+void PagedView::mouseUngrabEvent()
+{
+    endDrag(nullptr);
+}
+
+bool PagedView::childMouseEventFilter(QQuickItem *item, QEvent *event)
+{
+    if (item == this)
+        return false;
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        startPress(static_cast<QMouseEvent *>(event));
+        return false;
+    }
+    if (!m_pressed)
+        return false;
+
+    QQuickItem *grabber = window() ? window()->mouseGrabberItem() : nullptr;
+    switch (event->type()) {
+    case QEvent::MouseMove: {
+        if (grabber && (grabber->keepMouseGrab() || grabber->keepTouchGrab())) {
+            endDrag(nullptr);
+            break;
+        }
+        const bool grab = keepMouseGrab();
+        drag(static_cast<QMouseEvent *>(event));
+        if (grab)
+            grabMouse();
+        return grab;
+    }
+    case QEvent::MouseButtonRelease:
+        endDrag(nullptr);
+        break;
+    case QEvent::UngrabMouse:
+        if (grabber && grabber != this)
+            endDrag(nullptr);
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+void PagedView::drag(QMouseEvent *event)
+{
+    if (!m_pressed)
+        return;
+
+    const QPointF position = mapFromScene(event->windowPos());
+    const qreal moved = alongAxis(position - mapFromScene(m_pressPosition));
+    const qint64 now = timestamp(event);
+
+    if (m_dragging) {
+        dragTo(moved);
+    } else if (keepMouseGrab()) {
+        const bool wasMoving = m_moving;
+        m_velocity = 0;
+        m_velocities.clear();
+        m_dragging = true;
+        m_moving = true;
+        stopAnimation();
+        // Go on from here, also when a moving page was caught
+        const QPointF caught = isVertical(m_moveDirection) ? QPointF(0, m_distance) : QPointF(m_distance, 0);
+        m_pressPosition = mapToScene(position - caught);
         emit draggingChanged();
+        if (!wasMoving)
+            emit movingChanged();
+    } else {
+        bool possible = true;
+        if (!m_moving && m_wrapMode != Wrap) {
+            const qreal back = isReversed() ? -moved : moved;
+            if (m_currentIndex == 0 && back > 0)
+                possible = m_wrapMode & WrapBegin;
+            else if (m_currentIndex == m_count - 1 && back < 0)
+                possible = m_wrapMode & WrapEnd;
+        }
+        const Qt::Axis axis = isVertical(m_moveDirection) ? Qt::YAxis : Qt::XAxis;
+        if (possible && QQuickWindowPrivate::dragOverThreshold(moved, axis, event, m_dragThreshold))
+            setKeepMouseGrab(true);
     }
 
-    m_pressPos = QPointF();
-    m_lastPos = QPointF();
-    Silica::Control::mouseReleaseEvent(event);
+    if (hasVelocity(event)) {
+        const QVector2D velocity = QGuiApplicationPrivate::mouseEventVelocity(event);
+        m_velocity = isVertical(m_moveDirection) ? velocity.y() : velocity.x();
+    } else if (m_lastTimestamp != 0 && m_lastTimestamp != now) {
+        const qreal step = alongAxis(position - mapFromScene(m_lastPosition));
+        m_velocities.prepend(step * 1000 / (now - m_lastTimestamp));
+        if (m_velocities.count() > VelocitySamples)
+            m_velocities.removeLast();
+    }
+    m_lastPosition = event->windowPos();
+    m_lastTimestamp = now;
 }
 
-void PagedView::updatePolish()
+void PagedView::dragTo(qreal distance)
 {
-    if (m_layoutDirty) {
-        updateLayout();
-        m_layoutDirty = false;
+    const qreal limit = dragLimit();
+    distance = qBound(-limit, distance, limit);
+
+    // Find the item for the side that opens up
+    if ((distance < 0 && m_distance >= 0) || (distance > 0 && m_distance <= 0)) {
+        const bool forward = (distance < 0) != isReversed();
+        QQuickItem *item = nullptr;
+        if (m_count > 0 && (forward ? (m_currentIndex < m_count - 1 || (m_wrapMode & WrapEnd))
+                                    : (m_currentIndex > 0 || (m_wrapMode & WrapBegin)))) {
+            item = acquireItem((m_currentIndex + (forward ? 1 : m_count - 1)) % m_count);
+        }
+        if (item) {
+            QQuickItem *previous = std::exchange(m_nextItem, item);
+            if (previous)
+                releaseItem(previous);
+            updateAttached(m_nextItem);
+            emit exposedItemsChanged();
+        } else {
+            distance = 0;
+        }
+    }
+    setDistance(distance);
+}
+
+void PagedView::endDrag(QMouseEvent *event)
+{
+    m_pressed = false;
+    setKeepMouseGrab(false);
+    if (!m_dragging)
+        return;
+    m_dragging = false;
+
+    const qreal limit = qMax<qreal>(1, dragLimit());
+    qreal velocity = 0;
+    qreal slide = 0;
+    bool thrown = false;
+    if (event && timestamp(event) - m_lastTimestamp < RestTime) {
+        if (!m_velocities.isEmpty()) {
+            for (qreal sample : qAsConst(m_velocities))
+                velocity += sample;
+            velocity /= m_velocities.count();
+        } else {
+            velocity = m_velocity;
+        }
+        // Where the page would come to rest by itself
+        slide = velocity * qAbs(velocity) / (2 * m_deceleration);
+        thrown = (velocity > 0 && m_distance >= 0 && m_distance + slide >= limit)
+                || (velocity < 0 && m_distance <= 0 && m_distance + slide <= -limit);
+    }
+
+    if (!m_model || !m_nextItem) {
+        thrown = false;
+    } else if (qAbs(m_distance) > m_moveDragThreshold || thrown) {
+        const int index = m_model->indexOf(m_nextItem, this);
+        if (index != -1) {
+            QQuickItemPrivate *previous = m_currentItem ? QQuickItemPrivate::get(m_currentItem) : nullptr;
+            if (previous)
+                previous->removeItemChangeListener(this, QQuickItemPrivate::Geometry);
+            m_currentIndex = index;
+            std::swap(m_currentItem, m_nextItem);
+            QQuickItemPrivate::get(m_currentItem)->addItemChangeListener(this, QQuickItemPrivate::Geometry);
+            updateAttached(m_currentItem);
+            updateAttached(m_nextItem);
+            setDistance(nextItemOffset());
+            emit currentItemChanged();
+            emit currentIndexChanged();
+        } else {
+            thrown = false;
+        }
+    }
+
+    const qreal remaining = qMax(MinimumDurationFactor, qAbs(m_distance) / limit);
+    startMove(qRound(m_moveDuration * remaining), thrown ? velocity : 0, thrown ? slide : 0);
+    emit draggingChanged();
+}
+
+void PagedView::replaceCurrentItem(QQuickItem *item, bool forward, bool animate)
+{
+    QQuickItem *const previous = m_currentItem;
+    if (previous)
+        QQuickItemPrivate::get(previous)->removeItemChangeListener(this, QQuickItemPrivate::Geometry);
+    QQuickItem *const leftover = m_nextItem;
+    m_nextItem = previous;
+    m_currentItem = item;
+    m_itemsDirty = true;
+    if (leftover && leftover != item && leftover != previous)
+        releaseItem(leftover);
+
+    m_moveDirection = m_direction;
+    if (m_currentItem) {
+        QQuickItemPrivate::get(m_currentItem)->addItemChangeListener(this, QQuickItemPrivate::Geometry);
+        if (PagedViewAttached *properties = attached(m_currentItem))
+            m_moveDirection = properties->direction();
+        updateAttached(m_currentItem);
+    }
+    if (previous)
+        updateAttached(previous);
+    if (m_currentItem)
+        m_currentItem->setFocus(true);
+
+    if (animate && isVisible() && isComponentComplete()) {
+        if (m_distance == 0)
+            setDistance(forward ? extent() : -extent());
+        else
+            setDistance(nextItemOffset());
+        startMove(m_moveDuration, 0, 0);
+    } else if (previous) {
+        finishMove();
     }
 }
 
-void PagedView::onModelCountChanged()
+void PagedView::startMove(int duration, qreal velocity, qreal slideDistance)
 {
-    // This will be called when we have proper model support
-    updateLayout();
-}
-
-void PagedView::onModelDataChanged(int index, int count)
-{
-    Q_UNUSED(index)
-    Q_UNUSED(count)
-    updateLayout();
-}
-
-void PagedView::onModelRowsInserted(int index, int count)
-{
-    Q_UNUSED(index)
-    Q_UNUSED(count)
-    updateLayout();
-}
-
-void PagedView::onModelRowsRemoved(int index, int count)
-{
-    Q_UNUSED(index)
-    Q_UNUSED(count)
-    updateLayout();
-}
-
-void PagedView::onModelRowsMoved(int from, int to, int count)
-{
-    Q_UNUSED(from)
-    Q_UNUSED(to)
-    Q_UNUSED(count)
-    updateLayout();
-}
-
-void PagedView::onAnimationFinished()
-{
-    m_moving = false;
-    emit movingChanged();
-
-    // Update current index based on final position
-    int newIndex = calculateIndexFromPosition(m_contentOffset);
-    if (newIndex != m_currentIndex) {
-        setCurrentIndex(newIndex);
-    }
-}
-
-void PagedView::updateLayout()
-{
-    if (!m_contentItem) {
+    stopAnimation();
+    if (qAbs(m_distance) <= 1) {
+        finishMove();
         return;
     }
 
-    // Clear existing items
-    for (QQuickItem *item : m_items) {
-        if (item) {
-            if (m_delegateModel) {
-                // Release the item back to the delegate model
-                m_delegateModel->release(item);
-            } else {
-                item->setParentItem(nullptr);
-                item->deleteLater();
-            }
-        }
-    }
-    m_items.clear();
-
-    // Create items for visible range
-    int startIndex = qMax(0, m_currentIndex - m_cacheSize);
-    int endIndex = qMin(m_count - 1, m_currentIndex + m_cacheSize);
-
-    for (int i = startIndex; i <= endIndex; ++i) {
-        QQuickItem *item = createItem(i);
-        if (item) {
-            m_items.append(item);
-            positionItem(item, i);
-            updateAttachedProperties(item, i);
-        }
-    }
-
-    updateContentSize();
-    updateCurrentItem();
-    updateExposedItems();
-}
-
-void PagedView::updateCurrentItem()
-{
-    QQuickItem *newCurrentItem = itemAt(m_currentIndex);
-    if (m_currentItem != newCurrentItem) {
-        m_currentItem = newCurrentItem;
-        emit currentItemChanged();
-    }
-}
-
-void PagedView::updateExposedItems()
-{
-    m_exposedItems.clear();
-    for (QQuickItem *item : m_items) {
-        if (item && isItemVisible(item)) {
-            m_exposedItems.append(item);
-        }
-    }
-    emit exposedItemsChanged();
-}
-
-void PagedView::createContentItem()
-{
-    if (!m_contentItem) {
-        m_contentItem = new QQuickItem(this);
-        m_contentItem->setObjectName("contentItem");
-    }
-}
-
-void PagedView::destroyContentItem()
-{
-    if (m_contentItem) {
-        delete m_contentItem;
-        m_contentItem = nullptr;
-    }
-}
-
-QQuickItem *PagedView::createItem(int index)
-{
-    if (!m_delegate) {
-        return nullptr;
-    }
-
-    QQmlContext *context = qmlContext(this);
-    if (!context) {
-        return nullptr;
-    }
-
-    QQuickItem *item = nullptr;
-
-    if (m_delegateModel) {
-        // Use QQmlDelegateModel to create the item
-        item = qobject_cast<QQuickItem*>(m_delegateModel->object(index, QQmlIncubator::AsynchronousIfNested));
-        if (item) {
-            item->setParentItem(m_contentItem);
-        }
-    } else {
-        // Fallback: create item directly from delegate
-        item = qobject_cast<QQuickItem*>(m_delegate->create(context));
-
-        if (item) {
-            item->setParentItem(m_contentItem);
-            // Set the model data if available
-            if (m_model.isValid() && m_model.type() == QVariant::List) {
-                QVariantList list = m_model.toList();
-                if (index < list.size()) {
-                    // Set the model data as a property if the item has an index property
-                    item->setProperty("index", index);
-                    item->setProperty("modelData", list[index]);
-                }
-            }
-        }
-    }
-
-    return item;
-}
-
-void PagedView::destroyItem(QQuickItem *item)
-{
-    if (item) {
-        item->setParentItem(nullptr);
-        item->deleteLater();
-    }
-}
-
-void PagedView::positionItem(QQuickItem *item, int index)
-{
-    if (!item) return;
-
-    qreal position = calculateItemPosition(index) - m_contentOffset;
-
-    switch (m_direction) {
-        case LTR:
-        case RTL:
-            item->setX(position);
-            item->setY(0);
-            break;
-        case TB:
-        case BT:
-            item->setX(0);
-            item->setY(position);
-            break;
-    }
-}
-
-void PagedView::updateItemPositions()
-{
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i]) {
-            positionItem(m_items[i], i);
-        }
-    }
-}
-
-void PagedView::updateContentSize()
-{
-    if (!m_contentItem) return;
-
-    qreal contentSize = 0;
-    if (m_count > 0) {
-        contentSize = calculateItemPosition(m_count - 1) + width();
-    }
-
-    switch (m_direction) {
-        case LTR:
-        case RTL:
-            m_contentItem->setWidth(contentSize);
-            m_contentItem->setHeight(height());
-            break;
-        case TB:
-        case BT:
-            m_contentItem->setWidth(width());
-            m_contentItem->setHeight(contentSize);
-            break;
-    }
-}
-
-void PagedView::handleDragStart(const QPointF &pos)
-{
-    m_pressPos = pos;
-    m_lastPos = pos;
-    stopFlickAnimation();
-}
-
-void PagedView::handleDragMove(const QPointF &pos)
-{
-    QPointF delta = pos - m_lastPos;
-    qreal offset = 0;
-
-    switch (m_direction) {
-        case LTR:
-        case RTL:
-            offset = delta.x();
-            break;
-        case TB:
-        case BT:
-            offset = delta.y();
-            break;
-    }
-
-    setContentOffset(m_contentOffset - offset);
-    m_lastPos = pos;
-}
-
-void PagedView::handleDragEnd(const QPointF &pos)
-{
-    QPointF delta = pos - m_pressPos;
-    qreal velocity = 0;
-
-    switch (m_direction) {
-        case LTR:
-        case RTL:
-            velocity = delta.x() / 100.0; // Convert to velocity
-            break;
-        case TB:
-        case BT:
-            velocity = delta.y() / 100.0;
-            break;
-    }
-
-    if (qAbs(velocity) > 0.5) {
-        startFlickAnimation(velocity);
-    } else {
-        // Snap to nearest item
-        int nearestIndex = calculateIndexFromPosition(m_contentOffset);
-        moveTo(nearestIndex, Animated);
-    }
-}
-
-void PagedView::startFlickAnimation(qreal velocity)
-{
-    if (!m_animation) {
-        m_animation = new QPropertyAnimation(this, "contentOffset", this);
-        connect(m_animation, &QPropertyAnimation::finished, this, &PagedView::onAnimationFinished);
-    }
-
-    qreal targetOffset = m_contentOffset - velocity * 1000; // Project position
-    int targetIndex = calculateIndexFromPosition(targetOffset);
-    qreal finalOffset = calculateItemPosition(targetIndex);
-
-    m_animation->setDuration(m_moveDuration);
-    m_animation->setStartValue(m_contentOffset);
-    m_animation->setEndValue(finalOffset);
-    m_animation->start();
-
-    m_flicking = true;
+    m_velocity = velocity;
+    m_startDistance = m_distance;
+    m_slideDistance = slideDistance;
     m_moving = true;
-    emit movingChanged();
+    m_animation.setDuration(duration);
+    m_animation.start();
 }
 
-void PagedView::stopFlickAnimation()
+void PagedView::updateMove(qreal progress)
 {
-    if (m_animation && m_animation->state() == QAbstractAnimation::Running) {
-        m_animation->stop();
+    qreal distance = m_startDistance * m_easing.valueForProgress(1 - progress);
+
+    // A page thrown fast enough gets there earlier, slowing down on its own
+    if (m_velocity != 0) {
+        const qreal left = qAbs(m_velocity) / m_deceleration - progress * m_animation.duration() / 1000;
+        const qreal back = m_velocity > 0 ? -1 : 1;
+        const qreal thrown = m_startDistance + m_slideDistance + back * m_deceleration * left * left / 2;
+        distance = m_velocity > 0 ? qMin<qreal>(0, qMax(distance, thrown)) : qMax<qreal>(0, qMin(distance, thrown));
     }
-    m_flicking = false;
+    setDistance(distance);
 }
 
-qreal PagedView::calculateItemPosition(int index) const
+// Without a finished() signal
+void PagedView::stopAnimation()
 {
-    if (index < 0) return 0;
+    const QSignalBlocker blocker(&m_animation);
+    m_animation.stop();
+}
 
-    qreal position = 0;
-    qreal itemSize = 0;
-
-    switch (m_direction) {
-        case LTR:
-        case RTL:
-            itemSize = width() + m_horizontalSpacing;
-            break;
-        case TB:
-        case BT:
-            itemSize = height() + m_verticalSpacing;
-            break;
+void PagedView::finishMove()
+{
+    setDistance(0);
+    if (QQuickItem *item = std::exchange(m_nextItem, nullptr)) {
+        releaseItem(item);
+        emit exposedItemsChanged();
     }
-
-    position = index * itemSize;
-    return position;
+    setMoving(false);
+    m_itemsDirty = true;
+    polish();
 }
 
-int PagedView::calculateIndexFromPosition(qreal position) const
+void PagedView::setMoving(bool moving)
 {
-    if (position < 0) return 0;
-
-    qreal itemSize = 0;
-    switch (m_direction) {
-        case LTR:
-        case RTL:
-            itemSize = width() + m_horizontalSpacing;
-            break;
-        case TB:
-        case BT:
-            itemSize = height() + m_verticalSpacing;
-            break;
-    }
-
-    if (itemSize <= 0) return 0;
-
-    int index = qRound(position / itemSize);
-    return qBound(0, index, m_count - 1);
-}
-
-bool PagedView::isItemVisible(QQuickItem *item) const
-{
-    if (!item) return false;
-
-    QRectF itemRect = item->mapRectToItem(this, item->boundingRect());
-    QRectF viewRect = boundingRect();
-
-    return itemRect.intersects(viewRect);
-}
-
-void PagedView::updateAttachedProperties(QQuickItem *item, int index)
-{
-    PagedViewAttached *attached = qobject_cast<PagedViewAttached*>(qmlAttachedPropertiesObject<PagedView>(item, false));
-    if (attached) {
-        attached->setView(this);
-        attached->setDirection(m_direction);
-        attached->setIsCurrentItem(index == m_currentIndex);
-        attached->setExposed(isItemVisible(item));
+    if (m_moving != moving) {
+        m_moving = moving;
+        emit movingChanged();
     }
 }
 
-// PagedViewAttached implementation
-PagedViewAttached::PagedViewAttached(QObject *parent)
-    : QObject(parent)
+PagedViewAttached::PagedViewAttached(QQuickItem *item)
+    : QObject(item)
 {
+}
+
+void PagedViewAttached::inheritDirection(PagedView::Direction direction)
+{
+    if (!m_explicitDirection && m_direction != direction) {
+        m_direction = direction;
+        emit directionChanged();
+    }
 }
 
 void PagedViewAttached::setDirection(PagedView::Direction direction)
 {
+    m_explicitDirection = true;
     if (m_direction != direction) {
         m_direction = direction;
         emit directionChanged();
     }
+}
+
+void PagedViewAttached::resetDirection()
+{
+    m_explicitDirection = false;
+    inheritDirection(m_view ? m_view->direction() : PagedView::LeftToRight);
 }
 
 void PagedViewAttached::setView(PagedView *view)
@@ -701,27 +1059,20 @@ void PagedViewAttached::setView(PagedView *view)
     }
 }
 
-void PagedViewAttached::setContentWidth(qreal width)
+void PagedViewAttached::setContentSize(const QSizeF &size)
 {
-    if (!qFuzzyCompare(m_contentWidth, width)) {
-        m_contentWidth = width;
+    const QSizeF old = std::exchange(m_contentSize, size);
+    if (old.width() != size.width())
         emit contentWidthChanged();
-    }
-}
-
-void PagedViewAttached::setContentHeight(qreal height)
-{
-    if (!qFuzzyCompare(m_contentHeight, height)) {
-        m_contentHeight = height;
+    if (old.height() != size.height())
         emit contentHeightChanged();
-    }
 }
 
-void PagedViewAttached::setIsCurrentItem(bool current)
+void PagedViewAttached::setCurrentItem(bool current)
 {
     if (m_isCurrentItem != current) {
         m_isCurrentItem = current;
-        emit isCurrentItemChanged();
+        emit currentItemChanged();
     }
 }
 

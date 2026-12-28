@@ -1,120 +1,156 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "applicationbackground.h"
-#include <QQuickWindow>
+#include "declarativewindow.h"
+#include "wallpaperwindow.h"
+#include "silicatheme.h"
+#include <QQmlContext>
+#include <QQmlEngine>
 
-ApplicationBackground::ApplicationBackground(QObject *parent)
-    : QObject(parent)
+using Silica::Theme;
+
+ApplicationBackground::ApplicationBackground(DeclarativeWindow *window)
+    : QObject(window)
+    , m_window(window)
+{
+    resetFilter();
+    resetColor();
+    resetMaterial();
+
+    Theme *theme = Theme::instance();
+    connect(theme, &Theme::wallpaperFilterChanged, this, [this] {
+        if (!m_explicitFilter)
+            resetFilter();
+    });
+    connect(theme, &Theme::wallpaperOverlayColorChanged, this, [this] {
+        if (!m_explicitColor)
+            resetColor();
+    });
+    connect(theme, &Theme::backgroundMaterialChanged, this, [this] {
+        if (!m_explicitMaterial)
+            resetMaterial();
+    });
+}
+
+ApplicationBackground::~ApplicationBackground()
 {
 }
 
-void ApplicationBackground::setApplicationWindow(QQuickWindow *w)
+void ApplicationBackground::setWallpaper(const QJSValue &wallpaper)
 {
-    if (m_appWindow == w)
+    if (m_wallpaper.strictlyEquals(wallpaper))
         return;
-    m_appWindow = w;
+
+    m_wallpaper = wallpaper;
+    emit wallpaperChanged();
     if (m_completed)
-        updateWallpaperWindow();
+        createWallpaperWindow();
+}
+
+void ApplicationBackground::setImage(const QUrl &image)
+{
+    if (m_image == image)
+        return;
+
+    m_image = image;
+    emit imageChanged();
+}
+
+void ApplicationBackground::setFilter(const QString &filter, bool isExplicit)
+{
+    const bool changed = m_filter != filter;
+    if (m_explicitFilter != isExplicit || (isExplicit && changed))
+        updateWindow();
+    m_explicitFilter = isExplicit;
+
+    if (changed) {
+        m_filter = filter;
+        emit filterChanged();
+    }
+}
+
+void ApplicationBackground::resetFilter()
+{
+    const QString filter = Theme::instance()->wallpaperFilter();
+    setFilter(filter.isEmpty() ? QStringLiteral("glassBlur") : filter, false);
+}
+
+void ApplicationBackground::setColor(const QColor &color, bool isExplicit)
+{
+    const bool changed = m_color != color;
+    if (m_explicitColor != isExplicit || (isExplicit && changed))
+        updateWindow();
+    m_explicitColor = isExplicit;
+
+    if (changed) {
+        m_color = color;
+        emit colorChanged();
+    }
+}
+
+void ApplicationBackground::resetColor()
+{
+    setColor(Theme::instance()->wallpaperOverlayColor(), false);
+}
+
+void ApplicationBackground::setMaterial(const QString &material, bool isExplicit)
+{
+    const bool changed = m_material != material;
+    if (m_explicitMaterial != isExplicit || (isExplicit && changed))
+        updateWindow();
+    m_explicitMaterial = isExplicit;
+
+    if (changed) {
+        m_material = material;
+        emit materialChanged();
+    }
+}
+
+void ApplicationBackground::resetMaterial()
+{
+    const QString material = Theme::instance()->backgroundMaterial();
+    setMaterial(material.isEmpty() ? QStringLiteral("glass") : material, false);
+}
+
+void ApplicationBackground::setWindowComponent(QQmlComponent *component)
+{
+    if (m_windowComponent == component)
+        return;
+
+    m_windowComponent = component;
+    emit windowComponentChanged();
+}
+
+void ApplicationBackground::setApplicationWindow(QQuickWindow *window)
+{
+    m_applicationWindow = window;
+    if (m_wallpaperWindow)
+        m_wallpaperWindow->setParentWindow(window);
 }
 
 void ApplicationBackground::complete()
 {
     m_completed = true;
-    updateWallpaperWindow();
+    createWallpaperWindow();
 }
 
-void ApplicationBackground::setWallpaper(const QJSValue &v)
+void ApplicationBackground::updateWindow()
 {
-    if ((m_wallpaper.isUndefined() && v.isUndefined()) || m_wallpaper.strictlyEquals(v)) {
-        return;
-    }
-    m_wallpaper = v;
-    emit wallpaperChanged();
-    emit patternChanged();
-    updateWallpaperWindow();
+    if (m_window)
+        m_window->scheduleBackgroundUpdate();
 }
 
-void ApplicationBackground::setImage(const QUrl &u)
-{
-    if (m_image == u)
-        return;
-    m_image = u;
-    emit imageChanged();
-    emit patternChanged();
-    updateWallpaperWindow();
-}
-
-void ApplicationBackground::setFilter(const QString &f)
-{
-    if (m_filter == f)
-        return;
-    m_filter = f;
-    m_explicitFilter = true;
-    emit filterChanged();
-    emit patternChanged();
-    updateWallpaperWindow();
-}
-
-void ApplicationBackground::setColor(const QColor &c)
-{
-    if (m_color == c)
-        return;
-    m_color = c;
-    emit colorChanged();
-    emit patternChanged();
-}
-
-void ApplicationBackground::setMaterial(const QString &m)
-{
-    if (m_material == m)
-        return;
-    m_material = m;
-    emit materialChanged();
-    emit patternChanged();
-}
-
-void ApplicationBackground::setWindowComponent(QQmlComponent *c)
-{
-    if (m_windowComponent == c)
-        return;
-    m_windowComponent = c;
-    emit windowComponentChanged();
-}
-
-void ApplicationBackground::updateWallpaperWindow()
-{
-    if (!m_completed || !m_appWindow)
-        return;
-
-    // Precedence: wallpaper > image > material/color
-    const bool needsWindow = !m_wallpaper.isUndefined() || !m_image.isEmpty() || 
-                            !m_filter.isEmpty() || m_color.isValid() || !m_material.isEmpty();
-
-    if (needsWindow && !m_wallpaperWindow) {
-        createWallpaperWindow();
-    } else if (!needsWindow && m_wallpaperWindow) {
-        destroyWallpaperWindow();
-    }
-}
-
+// Only applications with their own wallpaper need a window for it.
 void ApplicationBackground::createWallpaperWindow()
 {
-    if (!m_appWindow)
+    if (m_wallpaperWindow || !m_windowComponent || m_wallpaper.isUndefined())
         return;
 
-    // Create wallpaper window behind main window
-    m_wallpaperWindow = new QQuickWindow();
-    if (m_wallpaperWindow) {
-        m_wallpaperWindow->setGeometry(m_appWindow->geometry());
-        m_wallpaperWindow->setVisible(m_appWindow->isVisible());
-        // TODO: set window flags to stay behind main window
-    }
-}
-
-void ApplicationBackground::destroyWallpaperWindow()
-{
-    if (m_wallpaperWindow) {
-        m_wallpaperWindow->deleteLater();
-        m_wallpaperWindow = nullptr;
-    }
+    QObject *object = m_windowComponent->beginCreate(qmlContext(m_windowComponent));
+    m_wallpaperWindow.reset(qobject_cast<WallpaperWindow *>(object));
+    if (m_wallpaperWindow)
+        m_wallpaperWindow->setParentWindow(m_applicationWindow);
+    m_windowComponent->completeCreate();
+    if (!m_wallpaperWindow)
+        delete object;
 }

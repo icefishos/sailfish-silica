@@ -3,10 +3,11 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVEVISIBILITYCULL_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVEVISIBILITYCULL_H
 
+#include <QHash>
+#include <QPointer>
 #include <QQuickItem>
-#include <QSet>
-#include <QTimer>
 
+// Keeps the children of the target that are outside the window from being drawn.
 class DeclarativeVisibilityCull : public QQuickItem
 {
     Q_OBJECT
@@ -15,8 +16,9 @@ class DeclarativeVisibilityCull : public QQuickItem
 
 public:
     explicit DeclarativeVisibilityCull(QQuickItem *parent = nullptr);
+    ~DeclarativeVisibilityCull() override;
 
-    QQuickItem* target() const { return m_target; }
+    QQuickItem *target() const { return m_target; }
     void setTarget(QQuickItem *target);
     bool enabled() const { return m_enabled; }
     void setEnabled(bool enabled);
@@ -32,13 +34,11 @@ private Q_SLOTS:
     void sync();
 
 private:
-    void updateVisibility();
-    void restoreHiddenItems();
+    void showAll();
 
-    QQuickItem *m_target = nullptr;
-    bool m_enabled = false;
-    QSet<QQuickItem*> m_hiddenItems;
-    QTimer m_syncTimer;
+    QPointer<QQuickItem> m_target;
+    QHash<QQuickItem *, QPointer<QQuickItem>> m_hidden;
+    bool m_enabled = true;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEVISIBILITYCULL_H

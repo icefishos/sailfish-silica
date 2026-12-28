@@ -24,6 +24,7 @@ public:
     };
     Q_ENUM(Orientation)
     Q_DECLARE_FLAGS(Orientations, Orientation)
+    Q_FLAG(Orientations)
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(DeclarativeOrientation::Orientations)

@@ -3,8 +3,10 @@
 #ifndef SAILFISH_SILICA_PLUGIN_DECLARATIVETOUCHBLOCKER_H
 #define SAILFISH_SILICA_PLUGIN_DECLARATIVETOUCHBLOCKER_H
 
+#include <QPointer>
 #include <QQuickItem>
 
+// Swallows the touches on itself, and those meant for the target item.
 class DeclarativeTouchBlocker : public QQuickItem
 {
     Q_OBJECT
@@ -16,21 +18,20 @@ public:
     QQuickItem* target() const { return m_target; }
     void setTarget(QQuickItem *target);
 
+    bool eventFilter(QObject *object, QEvent *event) override;
+
 Q_SIGNALS:
     void targetChanged();
 
 protected:
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void touchEvent(QTouchEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override { event->accept(); }
+    void mouseMoveEvent(QMouseEvent *event) override { event->accept(); }
+    void mouseReleaseEvent(QMouseEvent *event) override { event->accept(); }
+    void mouseDoubleClickEvent(QMouseEvent *event) override { event->accept(); }
+    void touchEvent(QTouchEvent *event) override { event->accept(); }
 
 private:
-    void installEventFilter();
-    void removeEventFilter();
-
-    QQuickItem *m_target = nullptr;
-    bool m_eventFilterInstalled = false;
+    QPointer<QQuickItem> m_target;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVETOUCHBLOCKER_H

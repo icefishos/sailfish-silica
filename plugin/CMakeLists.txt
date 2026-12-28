@@ -58,10 +58,12 @@ add_library(sailfishsilicaplugin SHARED
     notice.cpp
     notices.cpp
     overlaygradient.cpp
+    tiledtexture.cpp
     pagedview.cpp
     profilelistener.cpp
     proxyvalidator.cpp
     pulleymenulogic.cpp
+    qmlkernel.h
     quickscrolldirection.cpp
     remorsecache.cpp
     roundedwindowcorners.cpp
@@ -81,8 +83,11 @@ add_library(sailfishsilicaplugin SHARED
 
 target_link_libraries(sailfishsilicaplugin
     Qt5::Core
+    Qt5::DBus
     Qt5::Qml
     Qt5::Quick
+    Qt5::QuickPrivate
+    PkgConfig::WAYLAND_CLIENT
     sailfishsilica
 )
 

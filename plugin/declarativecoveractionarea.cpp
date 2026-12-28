@@ -1,32 +1,27 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativecoveractionarea.h"
-#include <QQuickItem>
+#include "silicatheme.h"
 
 DeclarativeCoverActionArea::DeclarativeCoverActionArea(QQuickItem *parent)
     : QQuickItem(parent)
 {
-}
-
-void DeclarativeCoverActionArea::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry)
-{
-    QQuickItem::geometryChanged(newGeometry, oldGeometry);
-    if (newGeometry != oldGeometry) {
-        updateLayout();
+    if (parent) {
+        connect(parent, &QQuickItem::widthChanged, this, &DeclarativeCoverActionArea::updateGeometry);
+        connect(parent, &QQuickItem::heightChanged, this, &DeclarativeCoverActionArea::updateGeometry);
+        updateGeometry();
     }
 }
 
-void DeclarativeCoverActionArea::componentComplete()
+void DeclarativeCoverActionArea::updateGeometry()
 {
-    QQuickItem::componentComplete();
-    updateLayout();
-}
+    QQuickItem *cover = parentItem();
+    if (!cover)
+        return;
 
-void DeclarativeCoverActionArea::updateLayout()
-{
-    // Position children as needed for cover action layout
-    // For now, just ensure the action area fills the parent cover
-    if (parentItem()) {
-        setSize(parentItem()->size());
-    }
+    Silica::Theme *theme = Silica::Theme::instance();
+    const qreal scale = cover->width() / int(theme->coverSizeLarge().width());
+    setWidth(cover->width());
+    setHeight(qMin(int(scale * theme->itemSizeSmall()), qRound(width() * 0.5)));
+    setY(cover->height() - height());
 }

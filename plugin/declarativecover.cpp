@@ -2,19 +2,30 @@
 
 #include "declarativecover.h"
 #include "declarativecoveractionarea.h"
-#include <QQuickWindow>
+
+#include <QDBusConnection>
 
 DeclarativeCover::DeclarativeCover(QQuickItem *parent)
-    : QQuickItem(parent)
-    , m_status("Inactive")
-    , m_size(80, 80) // Default small cover size
+    : Silica::Control(parent)
+    , m_actionArea(new DeclarativeCoverActionArea(this))
 {
-    // Create the action area as a child
-    m_actionArea = new DeclarativeCoverActionArea(this);
-    m_actionArea->setParentItem(this);
+    // The home screen tells when covers come into view.
+    QDBusConnection::sessionBus().connect(
+                QStringLiteral("com.jolla.lipstick"), QStringLiteral("/com/jolla/lipstick"),
+                QStringLiteral("com.jolla.lipstick"), QStringLiteral("coverstatus"),
+                this, SLOT(setStatus(int)));
+}
 
-    // Set initial size
-    setImplicitSize(m_size.width(), m_size.height());
+void DeclarativeCover::setStatus(int status)
+{
+    if (status < Inactive || status > Deactivating) {
+        qWarning("Invalid cover status: %d", status);
+        return;
+    }
+    if (m_status != status) {
+        m_status = Status(status);
+        emit statusChanged();
+    }
 }
 
 void DeclarativeCover::setAllowResize(bool allow)
@@ -25,6 +36,16 @@ void DeclarativeCover::setAllowResize(bool allow)
     }
 }
 
+void DeclarativeCover::setSize(Size size, qreal width, qreal height)
+{
+    const bool changed = m_size != size;
+    m_size = size;
+    setWidth(width);
+    setHeight(height);
+    if (changed)
+        emit sizeChanged();
+}
+
 void DeclarativeCover::setTransparent(bool transparent)
 {
     if (m_transparent != transparent) {
@@ -33,38 +54,13 @@ void DeclarativeCover::setTransparent(bool transparent)
     }
 }
 
-void DeclarativeCover::setApplicationWindow(QQuickWindow *window)
+QQuickItem *DeclarativeCover::coverActionArea() const
 {
-    if (m_applicationWindow != window) {
-        m_applicationWindow = window;
-        emit applicationWindowChanged();
-    }
+    return m_actionArea;
 }
 
-void DeclarativeCover::tryResize(int width, int height, bool allowResize)
+void DeclarativeCover::tryResize(bool allowResize, qreal w, qreal h)
 {
-    if (m_allowResize || allowResize) {
-        emit requestResize(width, height);
-        // Update transparent state if needed
-        if (width > 80 || height > 80) {
-            setTransparent(false);
-        }
-    }
-}
-
-void DeclarativeCover::updateStatus()
-{
-    // Status should only be mutated via DBus/system callbacks
-    // For now, keep as "Inactive" until system integration
-}
-
-void DeclarativeCover::updateSize()
-{
-    // Size should reflect current small/large state from system
-    // For now, use default small size
-    if (m_size != QSize(80, 80)) {
-        m_size = QSize(80, 80);
-        setImplicitSize(m_size.width(), m_size.height());
-        emit sizeChanged();
-    }
+    setAllowResize(allowResize);
+    emit requestResize(w, h);
 }

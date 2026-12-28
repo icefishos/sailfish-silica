@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include <QQmlExtensionPlugin>
+#include <QCoreApplication>
+#include <QLocale>
 #include <QQmlEngine>
+#include <QTranslator>
 #include <QQmlContext>
 
 #include "silicaitem.h"
 #include "silicacontrol.h"
+#include "linkparser.h"
 #include "silicatheme.h"
 #include "silicathemetransaction.h"
 #include "silicascreen.h"
@@ -77,9 +81,15 @@
 #include "profilelistener.h"
 #include "proxyvalidator.h"
 #include "pulleymenulogic.h"
+#include "qmlkernel.h"
 #include "quickscrolldirection.h"
 #include "remorsecache.h"
 #include "roundedwindowcorners.h"
+#include "rectangle_p.h"
+#include "silicabackground/material_p.h"
+#include "silicabackground/repeatfilter.h"
+#include "silicabackground/resizefilter.h"
+#include "silicabackground/shaderfilter.h"
 #include "slideable.h"
 #include "stringlistmodel.h"
 #include "swipegesturearea.h"
@@ -93,6 +103,11 @@
 #include "horizontalautoscroll.h"
 #include "verticalautoscroll.h"
 
+namespace Background = Sailfish::Silica::Background;
+
+#include <QGuiApplication>
+#include <QStyleHints>
+
 class SailfishSilicaPlugin : public QQmlExtensionPlugin {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID QQmlExtensionInterface_iid)
@@ -101,10 +116,19 @@ public:
     void registerTypes(const char *uri) override
     {
         if (strcmp(uri, "Sailfish.Silica") == 0) {
+            qmlRegisterRevision<QQuickItem, 1>(uri, 1, 0);
+            // Sailfish's Qt has these built in: fingers are less precise than a mouse.
+            QGuiApplication::styleHints()->setStartDragDistance(20);
+            QGuiApplication::styleHints()->setMousePressAndHoldInterval(600);
+
+            qRegisterMetaType<DeclarativeOrientation::Orientation>();
+            qRegisterMetaType<SwipeGestureArea::Directions>();
+            qRegisterMetaType<DeclarativeOrientation::Orientations>();
             // Public API types
             qmlRegisterType<Silica::Item>(uri, 1, 0, "SilicaItem");
             qmlRegisterType<Silica::Control>(uri, 1, 0, "SilicaControl");
             qmlRegisterType<Silica::Palette>(uri, 1, 0, "Palette");
+            qmlRegisterType<Silica::RoundedCorner>(uri, 1, 0, "RoundedCorner");
             qmlRegisterType<ButtonLayout>(uri, 1, 0, "ButtonLayout");
             qmlRegisterType<DeclarativeCover>(uri, 1, 0, "Cover");
             qmlRegisterType<DeclarativeCoverAction>(uri, 1, 0, "CoverAction");
@@ -144,6 +168,7 @@ public:
             qmlRegisterUncreatableType<DeclarativeDialogResult>(uri, 1, 0, "DialogResult", "Enums only");
             qmlRegisterUncreatableType<DeclarativeDialogStatus>(uri, 1, 0, "DialogStatus", "Enums only");
             qmlRegisterUncreatableType<DeclarativeDock>(uri, 1, 0, "Dock", "Enums only");
+            qmlRegisterUncreatableType<DeclarativeFocusBehavior>(uri, 1, 0, "FocusBehavior", "Enums only");
             qmlRegisterUncreatableType<DeclarativeOpacityRamp>(uri, 1, 0, "OpacityRamp", "Enums only");
             qmlRegisterUncreatableType<DeclarativeOrientation>(uri, 1, 0, "Orientation", "Enums only");
             qmlRegisterUncreatableType<DeclarativePageNavigation>(uri, 1, 0, "PageNavigation", "Enums only");
@@ -164,10 +189,24 @@ public:
             // Private API types
             qmlRegisterType<Silica::MouseArea>(uri, 1, 0, "SilicaMouseArea");
             qmlRegisterType<Silica::HighlightImageBase>(uri, 1, 0, "HighlightImageBase");
+            // Makes the padding properties of Text 2.6 visible.
+            qmlRegisterRevision<QQuickText, 6>(uri, 1, 0);
             qmlRegisterType<Silica::Text>(uri, 1, 0, "SilicaText");
+            qmlRegisterType<Silica::Rectangle>(uri, 1, 0, "SilicaRectangle");
+            // The Materials and Filters singletons can't import Sailfish.Silica.Background.
+            qmlRegisterType<Background::Material>(uri, 1, 0, "MaterialPrivate");
+            qmlRegisterType<Background::ConvolutionFilter>(uri, 1, 0, "ConvolutionFilterPrivate");
+            qmlRegisterType<Background::RepeatFilter>(uri, 1, 0, "RepeatFilterPrivate");
+            qmlRegisterType<Background::ResizeFilter>(uri, 1, 0, "ResizeFilterPrivate");
+            qmlRegisterType<Background::SequenceFilter>(uri, 1, 0, "SequenceFilterPrivate");
+            qmlRegisterType<Background::ShaderFilter>(uri, 1, 0, "ShaderFilterPrivate");
+            qmlRegisterUncreatableType<Background::Fill>(uri, 1, 0, "FillPrivate", "FillPrivate is an enum type");
+            qmlRegisterSingletonType<QmlKernel>(uri, 1, 0, "KernelPrivate",
+                [](QQmlEngine *, QJSEngine *) -> QObject * { return new QmlKernel; });
             qmlRegisterType<AnimatedLoader>(uri, 1, 0, "AnimatedLoader");
             qmlRegisterType<BackgroundRectangle>(uri, 1, 0, "BackgroundRectangle");
             qmlRegisterType<Slideable>(uri, 1, 0, "SlideableBase");
+            qmlRegisterType<Silica::LinkParser>(uri, 1, 0, "LinkParser");
             qmlRegisterType<StringListModel>(uri, 1, 0, "StringListModel");
             qmlRegisterType<SwipeGestureArea>(uri, 1, 0, "SwipeGestureArea");
             qmlRegisterType<TextLayoutModel>(uri, 1, 0, "TextLayoutModel");
@@ -180,6 +219,7 @@ public:
             qmlRegisterType<PulleyMenuLogic>(uri, 1, 0, "PulleyMenuLogic");
             qmlRegisterType<RemorseCache>(uri, 1, 0, "RemorseCache");
             qmlRegisterType<RoundedWindowCorners>(uri, 1, 0, "RoundedWindowCorners");
+            qmlRegisterRevision<QQuickItem, 1>(uri, 1, 0);
             qmlRegisterType<ApplicationBackground>(uri, 1, 0, "ApplicationBackground");
             qmlRegisterType<DeclarativeCoverActionArea>(uri, 1, 0, "CoverActionArea");
             qmlRegisterType<DeclarativeCoverWindow>(uri, 1, 0, "CoverWindow");
@@ -203,7 +243,6 @@ public:
 
             // Private enum types
             qmlRegisterUncreatableType<DeclarativeCutoutMode>(uri, 1, 0, "CutoutMode", "CutoutMode is an enum type");
-            qmlRegisterUncreatableType<DeclarativeFocusBehavior>(uri, 1, 0, "FocusBehavior", "FocusBehavior is an enum type");
             qmlRegisterUncreatableType<QuickScrollDirection>(uri, 1, 0, "QuickScrollDirection", "QuickScrollDirection is an enum type");
             qmlRegisterUncreatableType<TimePickerMode>(uri, 1, 0, "TimePickerMode", "TimePickerMode is an enum type");
             qmlRegisterUncreatableType<DeclarativeTruncationMode>(uri, 1, 0, "TruncationMode", "TruncationMode is an enum type");
@@ -214,6 +253,14 @@ public:
             qmlRegisterSingletonType<DeclarativeUtil>(uri, 1, 0, "Util",
                 [](QQmlEngine*, QJSEngine*) -> QObject* { return new DeclarativeUtil; });
         }
+    }
+
+    // The translations belong to the engine, and go away with it.
+    static QTranslator *installCatalog(QQmlEngine *engine)
+    {
+        QTranslator *translator = new QTranslator(engine);
+        QCoreApplication::installTranslator(translator);
+        return translator;
     }
 
     void initializeEngine(QQmlEngine *engine, const char *uri) override
@@ -228,6 +275,10 @@ public:
         // Expose useful context properties for QML
         engine->rootContext()->setContextProperty("screen", Silica::Screen::instance());
         engine->rootContext()->setContextProperty("_defaultLabelFormat", Qt::PlainText);
+
+        // The engineering English first: a later translator wins.
+        installCatalog(engine)->load("sailfishsilica-qt5_eng_en", "/usr/share/translations");
+        installCatalog(engine)->load(QLocale(), "sailfishsilica-qt5", "-", "/usr/share/translations");
     }
 };
 

@@ -2,22 +2,28 @@
 
 #include "verticalautoscroll.h"
 
-VerticalAutoScroll::VerticalAutoScroll(QObject *parent)
-    : AutoScroll(parent)
-{
-}
+#include <QQmlInfo>
 
 VerticalAutoScroll *VerticalAutoScroll::qmlAttachedProperties(QObject *object)
 {
-    return new VerticalAutoScroll(object);
+    if (auto *item = qobject_cast<QQuickItem *>(object))
+        return new VerticalAutoScroll(item);
+    qmlInfo(object) << "VerticalAutoScroll is for items";
+    return nullptr;
 }
 
-void VerticalAutoScroll::setTopMargin(qreal v)
+void VerticalAutoScroll::setTopMargin(qreal margin)
 {
-    if (!qFuzzyCompare(m_topMargin, v)) { m_topMargin = v; emit topMarginChanged(); }
+    if (m_marginBefore != margin) {
+        m_marginBefore = margin;
+        emit topMarginChanged();
+    }
 }
 
-void VerticalAutoScroll::setBottomMargin(qreal v)
+void VerticalAutoScroll::setBottomMargin(qreal margin)
 {
-    if (!qFuzzyCompare(m_bottomMargin, v)) { m_bottomMargin = v; emit bottomMarginChanged(); }
+    if (m_marginAfter != margin) {
+        m_marginAfter = margin;
+        emit bottomMarginChanged();
+    }
 }

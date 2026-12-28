@@ -14,8 +14,3 @@ void DeclarativeCoverAction::setIconSource(const QUrl &source)
         emit iconSourceChanged();
     }
 }
-
-void DeclarativeCoverAction::trigger()
-{
-    emit triggered();
-}

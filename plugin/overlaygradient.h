@@ -6,6 +6,7 @@
 #include <silicaitem.h>
 #include <QUrl>
 #include <QColor>
+#include <private/qquickpixmapcache_p.h>
 
 class OverlayGradient : public Silica::Item
 {
@@ -48,17 +49,18 @@ Q_SIGNALS:
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
+private Q_SLOTS:
+    void noiseLoaded();
+
 private:
-    void updateGradient();
-    QColor colorForCorner(int corner) const;
 
     QColor m_startColor = Qt::transparent;
     QColor m_endColor = Qt::transparent;
     QUrl m_noise;
-    qreal m_noiseWeight = 0.0;
+    QQuickPixmap m_noiseImage;
+    qreal m_noiseWeight = 0.1;
     Direction m_direction = LeftToRight;
-    bool m_noiseChanged = false;
-    bool m_geometryChanged = false;
+    bool m_noiseImageChanged = true;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_OVERLAYGRADIENT_H

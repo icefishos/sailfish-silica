@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "swipegesturearea.h"
+
+#include <QGuiApplication>
 #include <QMouseEvent>
-#include <QtMath>
+#include <QQuickWindow>
+#include <QStyleHints>
 
 SwipeGestureArea::SwipeGestureArea(QQuickItem *parent)
     : QQuickItem(parent)
+    , m_thresholdX(QGuiApplication::styleHints()->startDragDistance())
+    , m_thresholdY(QGuiApplication::styleHints()->startDragDistance())
 {
+    setFiltersChildMouseEvents(true);
     setAcceptedMouseButtons(Qt::LeftButton);
 }
 
 void SwipeGestureArea::setSwipeEnabled(bool enabled)
 {
-    if (m_swipeEnabled != enabled) {
-        m_swipeEnabled = enabled;
-        emit swipeEnabledChanged();
-    }
+    if (m_swipeEnabled == enabled)
+        return;
+
+    m_swipeEnabled = enabled;
+    emit swipeEnabledChanged();
+    if (m_pressed && !m_swipeEnabled)
+        endGesture();
 }
 
 void SwipeGestureArea::setThresholdX(int threshold)
@@ -36,171 +45,145 @@ void SwipeGestureArea::setThresholdY(int threshold)
 
 void SwipeGestureArea::setAllowedDirections(Directions directions)
 {
-    if (m_allowedDirections != directions) {
-        m_allowedDirections = directions;
-        emit allowedDirectionsChanged();
-    }
+    if (m_allowedDirections == directions)
+        return;
+
+    m_allowedDirections = directions;
+    if (m_gestureInProgress && !(m_allowedDirections & m_direction))
+        endGesture();
+    emit allowedDirectionsChanged();
 }
 
 void SwipeGestureArea::setForceDirections(Directions directions)
 {
-    if (m_forceDirections != directions) {
-        m_forceDirections = directions;
-        emit forceDirectionsChanged();
-    }
+    if (m_forceDirections == directions)
+        return;
+
+    m_forceDirections = directions;
+    if (m_gestureInProgress && otherGrabber() && !(m_forceDirections & m_direction))
+        endGesture();
+    emit forceDirectionsChanged();
+}
+
+QQuickItem *SwipeGestureArea::otherGrabber() const
+{
+    QQuickItem *grabber = window() ? window()->mouseGrabberItem() : nullptr;
+    return grabber != this ? grabber : nullptr;
 }
 
 void SwipeGestureArea::endGesture()
 {
-    resetGesture();
-}
-
-void SwipeGestureArea::mousePressEvent(QMouseEvent *event)
-{
-    if (!m_swipeEnabled) {
-        QQuickItem::mousePressEvent(event);
-        return;
-    }
-
-    m_startPos = event->pos();
-    m_lastPos = m_startPos;
-    m_pressed = true;
-    resetGesture();
-    event->accept();
-}
-
-void SwipeGestureArea::mouseMoveEvent(QMouseEvent *event)
-{
-    if (!m_swipeEnabled || !m_pressed) {
-        QQuickItem::mouseMoveEvent(event);
-        return;
-    }
-
-    QPointF currentPos = event->pos();
-    QPointF delta = currentPos - m_startPos;
-    qreal dx = delta.x();
-    qreal dy = delta.y();
-
-    if (!m_gestureInProgress) {
-        // Check if we've exceeded thresholds
-        if (qAbs(dx) > m_thresholdX || qAbs(dy) > m_thresholdY) {
-            Direction candidateDirection = determineDirection(dx, dy);
-
-            if (candidateDirection != None && isDirectionAllowed(candidateDirection)) {
-                m_direction = candidateDirection;
-                m_gestureInProgress = true;
-                emit directionChanged();
-                emit gestureInProgressChanged();
-            }
-        }
-    }
-
-    if (m_gestureInProgress) {
-        // Update swipe amount based on direction
-        switch (m_direction) {
-        case Left:
-        case Right:
-            m_swipeAmount = static_cast<int>(dx);
-            break;
-        case Up:
-        case Down:
-            m_swipeAmount = static_cast<int>(dy);
-            break;
-        default:
-            break;
-        }
-        emit swipeAmountChanged();
-    }
-
-    m_lastPos = currentPos;
-    event->accept();
-}
-
-void SwipeGestureArea::mouseReleaseEvent(QMouseEvent *event)
-{
-    if (!m_swipeEnabled) {
-        QQuickItem::mouseReleaseEvent(event);
-        return;
-    }
-
-    if (m_gestureInProgress) {
-        resetGesture();
-    }
-
     m_pressed = false;
-    event->accept();
-}
+    if (window() && window()->mouseGrabberItem() == this)
+        ungrabMouse();
 
-bool SwipeGestureArea::childMouseEventFilter(QQuickItem *item, QEvent *event)
-{
-    Q_UNUSED(item)
-
-    if (!m_swipeEnabled) {
-        return false;
-    }
-
-    switch (event->type()) {
-    case QEvent::MouseButtonPress:
-        mousePressEvent(static_cast<QMouseEvent*>(event));
-        return true;
-    case QEvent::MouseMove:
-        mouseMoveEvent(static_cast<QMouseEvent*>(event));
-        return true;
-    case QEvent::MouseButtonRelease:
-        mouseReleaseEvent(static_cast<QMouseEvent*>(event));
-        return true;
-    default:
-        break;
-    }
-
-    return false;
-}
-
-void SwipeGestureArea::resetGesture()
-{
+    m_directionKnown = false;
     if (m_gestureInProgress) {
         m_gestureInProgress = false;
         emit gestureInProgressChanged();
     }
+}
 
-    if (m_direction != None) {
-        m_direction = None;
-        emit directionChanged();
-    }
+void SwipeGestureArea::startTracking(const QPoint &position)
+{
+    m_origin = position;
+    m_pressed = true;
+}
 
-    if (m_swipeAmount != 0) {
-        m_swipeAmount = 0;
+void SwipeGestureArea::track(const QPoint &position)
+{
+    if (!m_pressed)
+        return;
+
+    const QPoint moved = position - m_origin;
+    if (m_directionKnown) {
+        const bool horizontal = m_direction == DirectionLeft || m_direction == DirectionRight;
+        m_swipeAmount = horizontal ? moved.x() : moved.y();
+
+        // The finger may turn back past where the swipe began.
+        const bool positive = m_direction == DirectionRight || m_direction == DirectionDown;
+        if (positive ? m_swipeAmount < 0 : m_swipeAmount > 0) {
+            if (horizontal)
+                m_direction = positive ? DirectionLeft : DirectionRight;
+            else
+                m_direction = positive ? DirectionUp : DirectionDown;
+            emit directionChanged();
+        }
         emit swipeAmountChanged();
+        return;
     }
+
+    if (qAbs(moved.x()) >= m_thresholdX)
+        m_direction = moved.x() > 0 ? DirectionRight : DirectionLeft;
+    else if (qAbs(moved.y()) >= m_thresholdY)
+        m_direction = moved.y() > 0 ? DirectionDown : DirectionUp;
+    else
+        return;
+
+    m_origin = position;
+    m_directionKnown = true;
+    emit directionChanged();
+    if (!(m_direction & m_allowedDirections))
+        return;
+
+    if (QQuickItem *grabber = otherGrabber()) {
+        if (!(m_direction & m_forceDirections)) {
+            m_pressed = false;
+            m_directionKnown = false;
+            return;
+        }
+        grabber->ungrabMouse();
+    }
+    if (window() && window()->mouseGrabberItem() != this)
+        grabMouse();
+
+    m_swipeAmount = 0;
+    emit swipeAmountChanged();
+    m_gestureInProgress = true;
+    emit gestureInProgressChanged();
 }
 
-SwipeGestureArea::Direction SwipeGestureArea::determineDirection(qreal dx, qreal dy)
+void SwipeGestureArea::mousePressEvent(QMouseEvent *event)
 {
-    qreal absDx = qAbs(dx);
-    qreal absDy = qAbs(dy);
-
-    if (absDx > absDy) {
-        // Horizontal movement
-        if (dx > 0) {
-            return Right;
-        } else {
-            return Left;
-        }
-    } else {
-        // Vertical movement
-        if (dy > 0) {
-            return Down;
-        } else {
-            return Up;
-        }
-    }
+    startTracking(event->pos());
 }
 
-bool SwipeGestureArea::isDirectionAllowed(Direction direction) const
+void SwipeGestureArea::mouseMoveEvent(QMouseEvent *event)
 {
-    if (m_forceDirections != None) {
-        return (m_forceDirections & direction) == direction;
-    }
+    track(event->pos());
+}
 
-    return (m_allowedDirections & direction) == direction;
+void SwipeGestureArea::mouseReleaseEvent(QMouseEvent *)
+{
+    endGesture();
+}
+
+void SwipeGestureArea::mouseUngrabEvent()
+{
+    endGesture();
+}
+
+bool SwipeGestureArea::childMouseEventFilter(QQuickItem *, QEvent *event)
+{
+    if (!m_swipeEnabled)
+        return false;
+
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+        startTracking(static_cast<QMouseEvent *>(event)->pos());
+        break;
+    case QEvent::MouseMove:
+        track(static_cast<QMouseEvent *>(event)->pos());
+        break;
+    case QEvent::MouseButtonRelease:
+        endGesture();
+        break;
+    case QEvent::TouchUpdate:
+        if (static_cast<QTouchEvent *>(event)->touchPoints().count() > 1)
+            endGesture();
+        break;
+    default:
+        break;
+    }
+    return false;
 }

@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QUrl>
 #include <QQuickItem>
+#include <private/qquickpixmapcache_p.h>
 #include "silicaitem.h"
 
 class DeclarativeGlassItem : public Silica::Item
@@ -13,11 +14,12 @@ class DeclarativeGlassItem : public Silica::Item
     Q_OBJECT
     Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY colorChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY backgroundColorChanged)
-    Q_PROPERTY(QUrl pattern READ pattern WRITE setPattern NOTIFY patternChanged)
+    Q_PROPERTY(QUrl pattern READ pattern WRITE setPattern RESET resetPattern NOTIFY patternChanged)
     Q_PROPERTY(bool dimmed READ dimmed WRITE setDimmed NOTIFY dimmedChanged)
     Q_PROPERTY(bool cache READ cache WRITE setCache NOTIFY cacheChanged)
-    Q_PROPERTY(qreal radius READ radius WRITE setRadius NOTIFY radiusChanged)
-    Q_PROPERTY(qreal falloffRadius READ falloffRadius WRITE setFalloffRadius NOTIFY falloffRadiusChanged)
+    Q_PROPERTY(qreal radius READ radius WRITE setRadius RESET resetRadius NOTIFY radiusChanged)
+    Q_PROPERTY(qreal falloffRadius READ falloffRadius WRITE setFalloffRadius RESET resetFalloffRadius NOTIFY falloffRadiusChanged)
+    Q_PROPERTY(qreal defaultFalloffRadius READ defaultFalloffRadius CONSTANT)
     Q_PROPERTY(qreal ratio READ ratio WRITE setRatio NOTIFY ratioChanged)
     Q_PROPERTY(bool dashed READ dashed WRITE setDashed NOTIFY dashedChanged)
     Q_PROPERTY(qreal dashOffset READ dashOffset WRITE setDashOffset NOTIFY dashOffsetChanged)
@@ -36,6 +38,7 @@ public:
 
     QUrl pattern() const { return m_pattern; }
     void setPattern(const QUrl &p);
+    void resetPattern();
 
     bool dimmed() const { return m_dimmed; }
     void setDimmed(bool d);
@@ -45,9 +48,12 @@ public:
 
     qreal radius() const { return m_radius; }
     void setRadius(qreal r);
+    void resetRadius() { setRadius(0.15); }
 
     qreal falloffRadius() const { return m_falloffRadius; }
     void setFalloffRadius(qreal r);
+    void resetFalloffRadius() { setFalloffRadius(defaultFalloffRadius()); }
+    qreal defaultFalloffRadius() const { return 0.15; }
 
     qreal ratio() const { return m_ratio; }
     void setRatio(qreal r);
@@ -82,19 +88,34 @@ Q_SIGNALS:
     void dashMarginChanged();
     void brightnessChanged();
 
+protected:
+    void componentComplete() override;
+    QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
+
+private Q_SLOTS:
+    void updateImplicitSize();
+    void followThemePattern();
+    void patternLoaded();
+
 private:
-    QColor m_color;
-    QColor m_backgroundColor;
+    void changePattern(const QUrl &pattern);
+    void loadPattern();
+
+    QColor m_color = Qt::white;
+    QColor m_backgroundColor = Qt::transparent;
     QUrl m_pattern;
+    QQuickPixmap m_patternImage;
+    bool m_explicitPattern = false;
+    bool m_patternChanged = true;
     bool m_dimmed = false;
     bool m_cache = false;
-    qreal m_radius = 0.0;
-    qreal m_falloffRadius = 0.0;
-    qreal m_ratio = 0.0;
+    qreal m_radius = 0.15;
+    qreal m_falloffRadius = 0.15;
+    qreal m_ratio = 1.0;
     bool m_dashed = false;
     qreal m_dashOffset = 0.0;
-    qreal m_dashLength = 0.0;
-    qreal m_dashMargin = 0.0;
+    qreal m_dashLength = 35.0;
+    qreal m_dashMargin = 15.0;
     qreal m_brightness = 1.0;
 };
 

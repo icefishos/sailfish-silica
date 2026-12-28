@@ -6,6 +6,7 @@
 #include <QAbstractListModel>
 #include <QFont>
 #include <QTextLayout>
+#include <QTextOption>
 #include <QList>
 
 struct TextLineInfo {
@@ -28,14 +29,15 @@ class TextLayoutModel : public QAbstractListModel
     Q_PROPERTY(int lineCount READ lineCount NOTIFY lineCountChanged)
 
 public:
-    enum Roles {
-        LineNumberRole = Qt::UserRole + 1,
+    enum Role {
+        LineNumberRole = Qt::UserRole,
         TextRole,
         LengthRole,
         WidthRole,
         HeightRole,
         ElidedRole
     };
+    Q_ENUM(Role)
 
     explicit TextLayoutModel(QObject *parent = nullptr);
 
@@ -70,8 +72,8 @@ private:
     QString m_text;
     QFont m_font;
     qreal m_width = 0.0;
-    int m_wrapMode = 0;
-    int m_maximumLineCount = -1;
+    int m_wrapMode = QTextOption::WrapAtWordBoundaryOrAnywhere;
+    int m_maximumLineCount = INT_MAX;
     QList<TextLineInfo> m_lines;
 };
 

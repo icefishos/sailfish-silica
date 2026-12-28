@@ -7,6 +7,8 @@
 #include <QDateTime>
 #include <QString>
 
+class MDConfItem;
+
 class DeclarativeFormatter : public QObject
 {
     Q_OBJECT
@@ -17,10 +19,26 @@ public:
 
     enum FormatType {
         Timepoint,
-        DateFull,
-        DateMediumWithoutYear,
+        TimepointRelative,
+        TimepointRelativeCurrentDay,
+        TimepointRelativeCurrentDayDetailed,
+        TimepointSectionRelative,
+        TimepointSectionHistorical,
+        WeekdayNameStandalone,
+        DurationElapsed,
+        DurationElapsedShort,
         TimeElapsed,
-        TimepointRelative
+        TimeElapsedShort,
+        TimeValueTwelveHours,
+        TimeValueTwentyFourHours,
+        TimeValue,
+        DateFull,
+        DateLong,
+        MonthNameStandalone,
+        MonthNameStandaloneShort,
+        DateMedium,
+        DateMediumWithoutYear,
+        DateFullWithoutYear
     };
     Q_ENUM(FormatType)
 
@@ -32,8 +50,8 @@ public:
     Q_ENUM(DurationType)
 
     enum ArticleType {
-        ArticleDefinite,
-        ArticleIndefinite
+        AnteMeridiemIndicator,
+        PostMeridiemIndicator
     };
     Q_ENUM(ArticleType)
 
@@ -56,13 +74,10 @@ public:
     Q_INVOKABLE Qt::LayoutDirection textDirection(const QString &text);
 
 private:
-    QString formatRelativeTime(const QDateTime &dateTime);
-    QString formatDurationInternal(int seconds, DurationType formatType);
-    QString formatFileSizeInternal(qint64 bytes, int precision);
-    QString formatTextInternal(const QString &input, TextFormatType formatType);
-    Qt::LayoutDirection determineTextDirection(const QString &text);
+    bool isTwentyFourHours() const;
+    QString formatRelativeDate(const QDateTime &dateTime, FormatType formatType);
 
-    QString m_listSeparator;
+    MDConfItem *m_timeFormat;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEFORMATTER_H

@@ -12,10 +12,10 @@ public:
     explicit DeclarativeDock(QObject *parent = nullptr);
 
     enum Dock {
-        Top = 1,
-        Bottom = 2,
-        Left = 4,
-        Right = 8
+        Left,
+        Top,
+        Right,
+        Bottom
     };
     Q_ENUM(Dock)
 };

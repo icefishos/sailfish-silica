@@ -5,12 +5,13 @@
 
 #include <QObject>
 #include <QPointF>
+#include <QPointer>
 #include <qqml.h>
 
-QT_BEGIN_NAMESPACE
 class QQuickFlickable;
-QT_END_NAMESPACE
+class DeclarativeWindow;
 
+// How far a finger has gone past the end of a flickable that does not overshoot.
 class DeclarativeBounceEffect : public QObject
 {
     Q_OBJECT
@@ -19,30 +20,44 @@ class DeclarativeBounceEffect : public QObject
     Q_PROPERTY(QQuickFlickable *flickable READ flickable WRITE setFlickable NOTIFY flickableChanged)
     Q_PROPERTY(QQmlListProperty<QObject> data READ data CONSTANT)
     Q_CLASSINFO("DefaultProperty", "data")
+
 public:
     explicit DeclarativeBounceEffect(QObject *parent = nullptr);
+    ~DeclarativeBounceEffect() override;
 
-    bool active() const;
-    qreal difference() const;
+    bool active() const { return m_active; }
+    qreal difference() const { return m_difference; }
     QQuickFlickable *flickable() const;
-    void setFlickable(QQuickFlickable *f);
+    void setFlickable(QQuickFlickable *flickable);
     QQmlListProperty<QObject> data();
 
-    Q_INVOKABLE void handlePress(const QPointF &pos);
-    Q_INVOKABLE void handleMove(const QPointF &pos);
-    Q_INVOKABLE void handleRelease();
+    bool eventFilter(QObject *object, QEvent *event) override;
 
 Q_SIGNALS:
-    void activeChanged();
     void differenceChanged();
+    void activeChanged();
     void flickableChanged();
 
+private Q_SLOTS:
+    void activeFlickableChanged();
+    void handlePress(const QPointF &position);
+    void handleMove(const QPointF &position);
+    void handleRelease();
+
 private:
-    QList<QObject*> m_data;
+    Qt::Orientations directions() const;
+    bool isAtEnd() const;
+    void stopFiltering();
+
+    QList<QObject *> m_data;
+    QPointer<QQuickFlickable> m_flickable;
+    QPointer<DeclarativeWindow> m_window;
+    QPointF m_pressPosition;
+    QPointF m_origin;
+    qreal m_difference = 0;
     bool m_active = false;
-    qreal m_difference = 0.0;
-    QQuickFlickable *m_flickable = nullptr;
-    QPointF m_startPos;
+    bool m_filtering = false;
+    bool m_pressed = false;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEBOUNCEEFFECT_H

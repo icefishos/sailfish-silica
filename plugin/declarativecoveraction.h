@@ -17,8 +17,6 @@ public:
     QUrl iconSource() const { return m_iconSource; }
     void setIconSource(const QUrl &source);
 
-    Q_INVOKABLE void trigger();
-
 Q_SIGNALS:
     void triggered();
     void iconSourceChanged();

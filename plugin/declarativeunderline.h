@@ -34,13 +34,11 @@ protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
 
 private:
-    void updateGeometry(QSGGeometryNode *node);
     QColor colorForPosition(qreal position) const;
 
     int m_horizontalAlignment = Qt::AlignLeft;
     QColor m_primaryColor = Qt::black;
     QColor m_secondaryColor = Qt::transparent;
-    bool m_geometryDirty = true;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVEUNDERLINE_H

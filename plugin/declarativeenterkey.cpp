@@ -1,115 +1,120 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
 #include "declarativeenterkey.h"
-#include <QQuickItem>
+
 #include <QKeyEvent>
-#include <QQmlEngine>
-#include <QQmlContext>
+
+#include "inputmethodextensions.h"
+#include "logging.h"
+
+namespace {
+
+bool isEditor(QObject *object)
+{
+    const QByteArray type = object->metaObject()->className();
+    return type.contains("TextInput") || type.contains("TextEdit");
+}
+
+// Attached to the editor itself or to a text field around it.
+QQuickItem *findEditor(QObject *object)
+{
+    if (isEditor(object))
+        return qobject_cast<QQuickItem *>(object);
+    if (auto *editor = object->findChild<QQuickItem *>(QStringLiteral("textEditor")))
+        return editor;
+    const auto items = object->findChildren<QQuickItem *>();
+    for (QQuickItem *item : items) {
+        if (isEditor(item))
+            return item;
+    }
+    qCWarning(lcSilicaCoreLog) << object << "EnterKey needs a text item";
+    return qobject_cast<QQuickItem *>(object);
+}
+
+} // namespace
 
 DeclarativeEnterKey::DeclarativeEnterKey(QObject *parent)
     : QObject(parent)
+    , m_editor(findEditor(parent))
 {
-    m_editor = qobject_cast<QQuickItem*>(parent);
-    if (m_editor) {
-        m_editor->installEventFilter(this);
-        updateEditorExtension();
-    }
-}
-
-void DeclarativeEnterKey::setIconSource(const QUrl &source)
-{
-    if (m_iconSource != source) {
-        m_iconSource = source;
-        updateEditorExtension();
-        emit iconSourceChanged();
-    }
-}
-
-void DeclarativeEnterKey::setText(const QString &text)
-{
-    if (m_text != text) {
-        m_text = text;
-        updateEditorExtension();
-        emit textChanged();
-    }
-}
-
-void DeclarativeEnterKey::setEnabled(bool enabled)
-{
-    if (m_enabled != enabled) {
-        m_enabled = enabled;
-        updateEditorExtension();
-        emit enabledChanged();
-    }
-}
-
-void DeclarativeEnterKey::setHighlighted(bool highlighted)
-{
-    if (m_highlighted != highlighted) {
-        m_highlighted = highlighted;
-        updateEditorExtension();
-        emit highlightedChanged();
-    }
+    updateFilter();
 }
 
 DeclarativeEnterKey *DeclarativeEnterKey::qmlAttachedProperties(QObject *obj)
 {
-    // Return one instance per target object
-    static QHash<QObject*, DeclarativeEnterKey*> instances;
-
-    if (!instances.contains(obj)) {
-        instances[obj] = new DeclarativeEnterKey(obj);
-    }
-
-    return instances[obj];
+    return new DeclarativeEnterKey(obj);
 }
 
-bool DeclarativeEnterKey::eventFilter(QObject *obj, QEvent *event)
+void DeclarativeEnterKey::updateFilter()
 {
-    if (obj == m_editor && event->type() == QEvent::KeyPress) {
-        QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
+    if (!m_editor)
+        return;
+    if (enabled())
+        m_editor->installEventFilter(this);
+    else
+        m_editor->removeEventFilter(this);
+}
 
-        if (m_enabled && (keyEvent->key() == Qt::Key_Enter || keyEvent->key() == Qt::Key_Return)) {
+bool DeclarativeEnterKey::eventFilter(QObject *, QEvent *event)
+{
+    if (event->type() == QEvent::KeyRelease) {
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter)
             emit clicked();
-            return true; // Consume the event
-        }
     }
-
     return false;
 }
 
-void DeclarativeEnterKey::updateEditorExtension()
+QUrl DeclarativeEnterKey::iconSource() const
 {
-    if (!m_editor) {
-        return;
-    }
+    return InputMethodExtensions::value(m_editor, QStringLiteral("enterKeyIconSource")).toUrl();
+}
 
-    // Set extension values on the editor's context for QML to bind
-    QQmlContext *context = QQmlEngine::contextForObject(m_editor);
-    if (context) {
-        context->setContextProperty("enterKeyIconSource", m_iconSource);
-        context->setContextProperty("enterKeyText", m_text);
-        context->setContextProperty("enterKeyEnabled", m_enabled);
-        context->setContextProperty("enterKeyHighlighted", m_highlighted);
+void DeclarativeEnterKey::setIconSource(const QUrl &source)
+{
+    if (m_editor && this->iconSource() != source) {
+        InputMethodExtensions::set(m_editor, QStringLiteral("enterKeyIconSource"), source);
+        emit iconSourceChanged();
     }
 }
 
-QQuickItem* DeclarativeEnterKey::findEditorDelegate()
+QString DeclarativeEnterKey::text() const
 {
-    // Look for visual delegate (e.g., trailing action button) in the editor
-    if (!m_editor) {
-        return nullptr;
-    }
+    return InputMethodExtensions::value(m_editor, QStringLiteral("enterKeyText")).toString();
+}
 
-    // Search for child items that might be the enter key delegate
-    const QList<QQuickItem*> children = m_editor->childItems();
-    for (QQuickItem *child : children) {
-        // Look for items with specific object names or properties that indicate they're the enter key delegate
-        if (child->objectName() == "enterKeyDelegate" || 
-            child->property("isEnterKeyDelegate").toBool()) {
-            return child;
-        }
+void DeclarativeEnterKey::setText(const QString &text)
+{
+    if (m_editor && this->text() != text) {
+        InputMethodExtensions::set(m_editor, QStringLiteral("enterKeyText"), text);
+        emit textChanged();
     }
+}
 
-    return nullptr;
+bool DeclarativeEnterKey::enabled() const
+{
+    const QVariant value = InputMethodExtensions::value(m_editor, QStringLiteral("enterKeyEnabled"));
+    return !value.isValid() || value.toBool();
+}
+
+void DeclarativeEnterKey::setEnabled(bool enabled)
+{
+    if (m_editor && this->enabled() != enabled) {
+        InputMethodExtensions::set(m_editor, QStringLiteral("enterKeyEnabled"), enabled);
+        updateFilter();
+        emit enabledChanged();
+    }
+}
+
+bool DeclarativeEnterKey::highlighted() const
+{
+    return InputMethodExtensions::value(m_editor, QStringLiteral("enterKeyHighlighted")).toBool();
+}
+
+void DeclarativeEnterKey::setHighlighted(bool highlighted)
+{
+    if (m_editor && this->highlighted() != highlighted) {
+        InputMethodExtensions::set(m_editor, QStringLiteral("enterKeyHighlighted"), highlighted);
+        emit highlightedChanged();
+    }
 }

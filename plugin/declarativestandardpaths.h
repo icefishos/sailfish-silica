@@ -41,11 +41,8 @@ public:
 
     Q_INVOKABLE QString resolveImport(const QString &page);
 
-    static DeclarativeStandardPaths *instance();
-
 private:
-    void initializePaths();
-    QString normalizePath(const QString &path);
+    void importModule(const QString &module, const QString &path);
 
     QString m_cache;
     QString m_data;
@@ -58,8 +55,8 @@ private:
     QString m_home;
     QString m_temporary;
     QString m_qmlImportPath;
-    QSet<QString> m_visitedPages;
-    static DeclarativeStandardPaths *g_instance;
+    QSet<QString> m_importedModules;
+    QQmlEngine *m_engine = nullptr;
 };
 
 #endif // SAILFISH_SILICA_PLUGIN_DECLARATIVESTANDARDPATHS_H

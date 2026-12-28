@@ -13,6 +13,7 @@ public:
 
     enum Navigation {
         NoNavigation,
+        None = NoNavigation,
         Back,
         Forward
     };
