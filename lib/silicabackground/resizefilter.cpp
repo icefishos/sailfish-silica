@@ -8,9 +8,14 @@ namespace Sailfish { namespace Silica { namespace Background {
 
 class ResizeFilterPrivate : public ConvolutionFilterPrivate {
 public:
+    void compile(FilterProgram *program) const override
+    {
+        program->addConvolution({ kernel, size, mode, maximumScale });
+    }
+
     QSize size;
     Fill::Mode mode = Fill::Stretch;
-    int maximumScale = 2;
+    int maximumScale = 8;
 };
 
 ResizeFilter::ResizeFilter(QObject *parent)

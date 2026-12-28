@@ -1,5 +1,6 @@
 add_library(SailfishSilicaBackgroundPlugin SHARED
     plugin.cpp
+    ../qmlkernel.h
     squareimageprovider.cpp
     squaretexturefactory.cpp
 )

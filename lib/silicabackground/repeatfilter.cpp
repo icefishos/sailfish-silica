@@ -7,6 +7,13 @@ namespace Sailfish { namespace Silica { namespace Background {
 
 class RepeatFilterPrivate : public SequenceFilterPrivate {
 public:
+    void compile(FilterProgram *program) const override
+    {
+        for (int i = 0; i < qMax(1, repetitions); ++i) {
+            SequenceFilterPrivate::compile(program);
+        }
+    }
+
     int repetitions = 1;
 };
 

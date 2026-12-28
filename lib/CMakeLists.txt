@@ -1,6 +1,5 @@
 # Library target
 add_library(sailfishsilica SHARED
-    linkparser.cpp
     highlightimagebase.cpp
     mousearea.cpp
     rectangle.cpp
@@ -8,6 +7,7 @@ add_library(sailfishsilica SHARED
     silicaitem.cpp
     silicapalette.cpp
     silicascreen.cpp
+    linkparser.cpp
     silicatheme.cpp
     silicathemeiconresolver.cpp
     silicathemetransaction.cpp
@@ -17,6 +17,10 @@ add_library(sailfishsilica SHARED
     silicaimageprovider.cpp
     themedistancefield.cpp
     silicabackground/abstractfilter.cpp
+    silicabackground/background.cpp
+    silicabackground/material.cpp
+    silicabackground/uniform.cpp
+    silicabackground/filterprogram.cpp
     silicabackground/sequencefilter.cpp
     silicabackground/convolutionfilter.cpp
     silicabackground/resizefilter.cpp
@@ -27,6 +31,8 @@ add_library(sailfishsilica SHARED
     silicabackground/filteredimage.cpp
 )
 
+target_include_directories(sailfishsilica PRIVATE /usr/include/sailfishsilicabackground)
+
 # Link Qt5 libraries
 target_link_libraries(sailfishsilica
     Qt5::Core
@@ -34,6 +40,7 @@ target_link_libraries(sailfishsilica
     Qt5::Quick
     Qt5::QuickPrivate
     PkgConfig::MLITE5
+    sailfishsilicabackground-qt5
 )
 
 # Set library properties
@@ -42,6 +49,7 @@ set_target_properties(sailfishsilica PROPERTIES
     SOVERSION ${VERSION_MAJOR}
 )
 
+target_compile_options(sailfishsilica PRIVATE -Werror=delete-incomplete)
 target_compile_definitions(sailfishsilica PRIVATE SAILFISH_SILICA_BUILD_LIBRARY UNIT_TEST)
 
 # Install rules for the library

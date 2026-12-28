@@ -10,6 +10,13 @@ namespace Sailfish { namespace Silica { namespace Background {
 
 class ConvolutionFilterPrivate : public AbstractFilterPrivate {
 public:
+    void compile(FilterProgram *program) const override
+    {
+        if (!kernel.isNull()) {
+            program->addConvolution({ kernel, QSize(), Fill::Stretch, 1 });
+        }
+    }
+
     Kernel kernel;
 };
 

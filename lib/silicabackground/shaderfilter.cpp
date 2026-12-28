@@ -3,10 +3,36 @@
 #include "shaderfilter.h"
 #include "abstractfilter_p.h"
 
+#include <QMetaProperty>
+#include <QtQml>
+
 namespace Sailfish { namespace Silica { namespace Background {
 
 class ShaderFilterPrivate : public AbstractFilterPrivate {
 public:
+    void compile(FilterProgram *program) const override
+    {
+        FilterProgram::Shader &shader = program->addShader(vertex, fragment);
+
+        // Properties which QML added to the filter set its uniforms.
+        const QMetaObject * const metaObject = q_ptr->metaObject();
+        const QMetaObject &base = ShaderFilter::staticMetaObject;
+        const QMetaMethod changed = base.method(base.indexOfSlot("attributesChanged()"));
+        for (Uniform &uniform : shader.uniforms) {
+            const int index = metaObject->indexOfProperty(uniform.name);
+            if (index < base.propertyCount()) {
+                continue;
+            }
+            uniform.fromMaterial = true;
+            uniform.propertyIndex = index;
+            uniform.read(q_ptr, metaObject, qmlEngine(q_ptr), nullptr);
+            const QMetaProperty property = metaObject->property(index);
+            if (property.hasNotifySignal()) {
+                QObject::connect(q_ptr, property.notifySignal(), q_ptr, changed, Qt::UniqueConnection);
+            }
+        }
+    }
+
     QString vertex;
     QString fragment;
 };

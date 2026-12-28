@@ -2,14 +2,18 @@
 #include "background_p.h"
 #include "uniform_p.h"
 
-#include <QMetaType>
+#include <QMetaMethod>
+#include <QMetaProperty>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QRegularExpression>
 #include <QSGGeometry>
 #include <QSGMaterialShader>
 #include <QSGNode>
+#include <QSGTexture>
 #include <QSGTextureProvider>
+#include <QQmlEngine>
+#include <QQuickWindow>
 #include <QSurface>
 
 #include <private/qquickitem_p.h>
@@ -38,6 +42,8 @@ private:
     const QByteArray m_vertexShader;
     const QByteArray m_fragmentShader;
 };
+
+namespace {
 
 // CornerVertex struct
 struct CornerVertex
@@ -84,7 +90,6 @@ public:
     QSGTransformNode *sourceTransform = nullptr;
     QSizeF patternSize;
     float radius = 0.0f;
-    uint serial = 0;
     Background::FillMode fillMode = Background::PreserveAspectWidth;
     QSGTexture::Filtering backgroundFiltering = QSGTexture::Linear;
     bool resolved[3] = { false, false, false };
@@ -176,7 +181,6 @@ public:
     ~BackgroundNode() override;
 
     uint shaderSerial() const { return m_materialState.shader->serial; }
-    uint materialSerial() const { return m_materialState.serial; }
 
     void setGeometry(const QRectF &rectangle, qreal radius, Corners::Flags corners);
     void setBlending(bool blending);
@@ -185,13 +189,15 @@ public:
     bool setPatternSize(const QSizeF &size);
     bool setSource(QQuickItem *sourceItem);
     bool setPattern(QQuickItem *patternItem);
-    bool setUniforms(Material *material, Background *shader, QQmlEngine *engine, QQuickWindow *window);
+    bool setUniforms(Material *material, Background *item, QQmlEngine *engine, QQuickWindow *window);
 
     void preprocess() override;
     void materialChanged();
     void providerDestroyed();
 
 private:
+    bool setProvider(QSGTextureProvider **current, QQuickItem *item);
+
     MaterialState m_materialState;
     InteriorMaterial m_interiorMaterial { m_materialState };
     InteriorAlphaMaterial m_interiorAlphaMaterial { m_materialState };
@@ -214,6 +220,8 @@ private:
     Corners::Flags m_corners = Corners::All;
     bool m_blending = false;
 };
+
+}
 
 // Object-level functionality
 
@@ -434,10 +442,9 @@ void InteriorShader::updateState(
     qreal surfaceRatio = surfaceSize.width() / qreal(surfaceSize.height());
     bool mirrored = state.projectionMatrix()(1, 1) < 0;
 
-    QMatrix4x4 transformMatrix = QMatrix4x4({{0.5, 0, 0, 0.5},
-                                              {0, mirrored ? -0.5 : 0.5, 0, 0.5},
-                                              {0, 0, 1, 0},
-                                              {0, 0, 0, 1}});
+    QMatrix4x4 transformMatrix;
+    transformMatrix.translate(0.5f, 0.5f);
+    transformMatrix.scale(0.5f, mirrored ? -0.5f : 0.5f);
 
     if (newState->sourceTransform) {
         QMatrix4x4 sourceTransform = mirrored
@@ -634,4 +641,535 @@ InteriorAlphaShader::InteriorAlphaShader(
 void InteriorAlphaShader::updateState(
         const RenderState &state, QSGMaterial *newMaterial, QSGMaterial *oldMaterial)
 {
-    InteriorShader::updateState(state, new
+    InteriorShader::updateState(state, newMaterial, oldMaterial);
+
+    if (id_opacity != -1 && state.isOpacityDirty()) {
+        program()->setUniformValue(id_opacity, state.opacity());
+    }
+}
+
+void InteriorAlphaShader::initialize()
+{
+    InteriorShader::initialize();
+
+    id_opacity = program()->uniformLocation("silica_opacity");
+}
+
+// InteriorAlphaMaterial methods
+InteriorAlphaMaterial::InteriorAlphaMaterial(MaterialState &state, Uniform::Aspect aspect)
+    : InteriorMaterial(state, aspect)
+{
+}
+
+QSGMaterialType *InteriorAlphaMaterial::type() const
+{
+    return &state.shader->interiorAlphaType;
+}
+
+QSGMaterialShader *InteriorAlphaMaterial::createShader() const
+{
+    return state.shader->createInteriorAlphaShader();
+}
+
+// CornerShader methods
+CornerShader::CornerShader(
+        const QByteArray &vertex, const QByteArray &fragment, char const *const *attributeNames)
+    : InteriorAlphaShader(vertex, fragment, attributeNames, Uniform::Corner)
+    , id_edge(-1)
+{
+}
+
+void CornerShader::updateState(
+        const RenderState &state, QSGMaterial *newMaterial, QSGMaterial *oldMaterial)
+{
+    InteriorAlphaShader::updateState(state, newMaterial, oldMaterial);
+
+    const float radius = static_cast<CornerMaterial *>(newMaterial)->state.radius;
+    if (id_edge != -1
+            && (!oldMaterial || static_cast<CornerMaterial *>(oldMaterial)->state.radius != radius)) {
+        // Squared distances: the edge fades out over one pixel.
+        const float outer = radius + 0.5f;
+        const float inner = radius - 0.5f;
+        program()->setUniformValue(id_edge, outer * outer, inner * inner);
+    }
+}
+
+void CornerShader::initialize()
+{
+    InteriorAlphaShader::initialize();
+
+    id_edge = program()->uniformLocation("silica_edge");
+}
+
+// CornerMaterial methods
+CornerMaterial::CornerMaterial(MaterialState &state)
+    : InteriorAlphaMaterial(state, Uniform::Corner)
+{
+}
+
+QSGMaterialType *CornerMaterial::type() const
+{
+    return &state.shader->cornerType;
+}
+
+QSGMaterialShader *CornerMaterial::createShader() const
+{
+    return state.shader->createCornerShader();
+}
+
+int CornerMaterial::compare(const QSGMaterial *other) const
+{
+    const int comparison = InteriorAlphaMaterial::compare(other);
+    return comparison != 0
+            ? comparison
+            : compareAttributes(state.radius, static_cast<const CornerMaterial *>(other)->state.radius);
+}
+
+// BackgroundNode methods
+BackgroundNode::BackgroundNode(const BackgroundState::Pointer &shader)
+    : m_materialState(shader)
+{
+    setFlag(UsePreprocess, true);
+    appendChildNode(&m_interiorNode);
+
+    m_interiorMaterial.setFlag(QSGMaterial::Blending, false);
+    m_interiorAlphaMaterial.setFlag(QSGMaterial::Blending, true);
+    m_cornerMaterial.setFlag(QSGMaterial::Blending, true);
+
+    m_interiorNode.setOpaqueMaterial(&m_interiorMaterial);
+    m_interiorNode.setMaterial(&m_interiorAlphaMaterial);
+    m_interiorNode.setGeometry(&m_interiorGeometry);
+
+    m_cornerNode.setMaterial(&m_cornerMaterial);
+    m_cornerNode.setGeometry(&m_cornerGeometry);
+}
+
+BackgroundNode::~BackgroundNode()
+{
+    for (Uniform &uniform : m_materialState.uniforms) {
+        uniform.releaseTexture();
+    }
+}
+
+void BackgroundNode::setGeometry(const QRectF &rectangle, qreal radius, Corners::Flags corners)
+{
+    if (m_rectangle == rectangle && m_materialState.radius == float(radius) && m_corners == corners) {
+        return;
+    }
+
+    const bool hadCorners = m_materialState.radius > 0;
+    if (!corners) {
+        radius = 0;
+    }
+    if (radius > 0 && !hadCorners) {
+        appendChildNode(&m_cornerNode);
+    } else if (radius <= 0 && hadCorners) {
+        removeChildNode(&m_cornerNode);
+    }
+
+    m_rectangle = rectangle;
+    m_corners = corners;
+    m_materialState.radius = radius;
+
+    const float r = radius;
+    const float left = rectangle.x();
+    const float top = rectangle.y();
+    const float right = left + float(rectangle.width());
+    const float bottom = top + float(rectangle.height());
+    const float width = rectangle.width();
+    const float height = rectangle.height();
+    const bool normalized = m_materialState.shader->includeNormalizedPosition;
+
+    // An octagon inside the rounded corners, as a triangle strip.
+    const float interior[8][2] = {
+        { right - r, top }, { left + r, top },
+        { right, top + r }, { left, top + r },
+        { right, bottom - r }, { left, bottom - r },
+        { right - r, bottom }, { left + r, bottom }
+    };
+    for (int i = 0; i < 8; ++i) {
+        const float x = interior[i][0];
+        const float y = interior[i][1];
+        if (normalized) {
+            m_interiorGeometry.vertexDataAsTexturedPoint2D()[i].set(x, y, x / width, y / height);
+        } else {
+            m_interiorGeometry.vertexDataAsPoint2D()[i].set(x, y);
+        }
+    }
+    m_interiorNode.markDirty(DirtyGeometry);
+
+    // A triangle for each corner, joined by degenerate ones. The last two values are the
+    // distance from the centre of the corner's circle.
+    const float tl = corners & Corners::TopLeft ? r : 0;
+    const float tr = corners & Corners::TopRight ? r : 0;
+    const float br = corners & Corners::BottomRight ? r : 0;
+    const float bl = corners & Corners::BottomLeft ? r : 0;
+    const float corner[12][4] = {
+        { left, top + r, 0, tl }, { left, top, tl, tl }, { left + r, top, tl, 0 },
+        { right - r, top, tr, 0 }, { right, top, tr, tr }, { right, top + r, 0, tr },
+        { right, bottom - r, 0, br }, { right, bottom, br, br }, { right - r, bottom, br, 0 },
+        { left + r, bottom, bl, 0 }, { left, bottom, bl, bl }, { left, bottom - r, 0, bl }
+    };
+    for (int i = 0; i < 12; ++i) {
+        const float *v = corner[i];
+        if (normalized) {
+            static_cast<CornerVertex *>(m_cornerGeometry.vertexData())[i].set(
+                        v[0], v[1], v[0] / width, v[1] / height, v[2], v[3]);
+        } else {
+            m_cornerGeometry.vertexDataAsTexturedPoint2D()[i].set(v[0], v[1], v[2], v[3]);
+        }
+    }
+    m_cornerNode.markDirty(DirtyGeometry);
+}
+
+void BackgroundNode::setBlending(bool blending)
+{
+    if (m_blending != blending) {
+        m_blending = blending;
+        m_interiorMaterial.setFlag(QSGMaterial::Blending, blending);
+    }
+}
+
+bool BackgroundNode::setTransformItem(QQuickItem *transformItem)
+{
+    QSGTransformNode *transform = transformItem
+            ? QQuickItemPrivate::get(transformItem)->itemNode()
+            : nullptr;
+    if (m_materialState.sourceTransform == transform) {
+        return false;
+    }
+    m_materialState.sourceTransform = transform;
+    return true;
+}
+
+bool BackgroundNode::setFillMode(Background::FillMode mode)
+{
+    if (m_materialState.fillMode == mode) {
+        return false;
+    }
+    m_materialState.fillMode = mode;
+    return true;
+}
+
+bool BackgroundNode::setPatternSize(const QSizeF &size)
+{
+    if (m_materialState.patternSize == size) {
+        return false;
+    }
+    m_materialState.patternSize = size;
+    return true;
+}
+
+bool BackgroundNode::setProvider(QSGTextureProvider **current, QQuickItem *item)
+{
+    QSGTextureProvider *provider = item && item->isTextureProvider()
+            ? item->textureProvider()
+            : nullptr;
+    if (*current == provider) {
+        return false;
+    }
+    if (*current) {
+        disconnect(*current, &QSGTextureProvider::textureChanged, this, &BackgroundNode::materialChanged);
+        disconnect(*current, &QObject::destroyed, this, &BackgroundNode::providerDestroyed);
+    }
+    *current = provider;
+    if (provider) {
+        connect(provider, &QSGTextureProvider::textureChanged, this, &BackgroundNode::materialChanged);
+        connect(provider, &QObject::destroyed, this, &BackgroundNode::providerDestroyed);
+    }
+    return true;
+}
+
+bool BackgroundNode::setSource(QQuickItem *sourceItem)
+{
+    return setProvider(&m_materialState.source, sourceItem);
+}
+
+bool BackgroundNode::setPattern(QQuickItem *patternItem)
+{
+    return setProvider(&m_materialState.pattern, patternItem);
+}
+
+bool BackgroundNode::setUniforms(
+        Material *material, Background *item, QQmlEngine *engine, QQuickWindow *window)
+{
+    const std::vector<Uniform> &shaderUniforms = m_materialState.shader->uniforms;
+    if (shaderUniforms.empty()) {
+        return false;
+    }
+
+    const QMetaObject * const materialMeta = material->metaObject();
+    const QMetaObject * const itemMeta = item->metaObject();
+    std::vector<Uniform> &uniforms = m_materialState.uniforms;
+    bool changed = false;
+
+    if (uniforms.empty()) {
+        // Bind each uniform to a property which QML added to the material, or else to the item.
+        changed = true;
+
+        QObject::disconnect(item, nullptr, item, nullptr);
+
+        const QMetaObject &materialBase = Material::staticMetaObject;
+        const QMetaObject &itemBase = Background::staticMetaObject;
+        const QMetaMethod updateMaterial = materialBase.method(materialBase.indexOfSlot("updateAttributes()"));
+        const QMetaMethod updateItem = itemBase.method(itemBase.indexOfSlot("update()"));
+
+        for (Uniform uniform : shaderUniforms) {
+            uniform.propertyIndex = materialMeta->indexOfProperty(uniform.name);
+            uniform.fromMaterial = uniform.propertyIndex >= materialBase.propertyCount();
+            if (uniform.fromMaterial) {
+                const QMetaProperty property = materialMeta->property(uniform.propertyIndex);
+                if (property.hasNotifySignal()) {
+                    QObject::connect(material, property.notifySignal(), material, updateMaterial, Qt::UniqueConnection);
+                }
+            } else {
+                uniform.propertyIndex = itemMeta->indexOfProperty(uniform.name);
+                if (uniform.propertyIndex < itemBase.propertyCount()) {
+                    continue;
+                }
+                const QMetaProperty property = itemMeta->property(uniform.propertyIndex);
+                if (property.hasNotifySignal()) {
+                    QObject::connect(item, property.notifySignal(), item, updateItem);
+                }
+            }
+            uniforms.push_back(uniform);
+        }
+    }
+
+    for (Uniform &uniform : uniforms) {
+        changed |= uniform.fromMaterial
+                ? uniform.read(material, materialMeta, engine, window)
+                : uniform.read(item, itemMeta, engine, window);
+    }
+    return changed;
+}
+
+void BackgroundNode::preprocess()
+{
+    const auto updateTexture = [](QSGTextureProvider *provider) {
+        if (auto texture = qobject_cast<QSGDynamicTexture *>(provider ? provider->texture() : nullptr)) {
+            texture->updateTexture();
+        }
+    };
+
+    updateTexture(m_materialState.source);
+    updateTexture(m_materialState.pattern);
+    for (const Uniform &uniform : m_materialState.uniforms) {
+        if (uniform.type == Uniform::Sampler2D) {
+            updateTexture(uniform.texture.provider);
+        }
+    }
+}
+
+void BackgroundNode::materialChanged()
+{
+    m_interiorNode.markDirty(DirtyMaterial);
+    m_cornerNode.markDirty(DirtyMaterial);
+}
+
+void BackgroundNode::providerDestroyed()
+{
+    const QObject * const provider = sender();
+    bool changed = false;
+
+    if (m_materialState.source == provider) {
+        m_materialState.source = nullptr;
+        changed = true;
+    }
+    if (m_materialState.pattern == provider) {
+        m_materialState.pattern = nullptr;
+        changed = true;
+    }
+    for (Uniform &uniform : m_materialState.uniforms) {
+        if (uniform.type == Uniform::Sampler2D && uniform.texture.provider == provider) {
+            uniform.texture = { nullptr, false };
+            changed = true;
+        }
+    }
+    if (changed) {
+        materialChanged();
+    }
+}
+
+// Material methods
+static const QString &defaultVertexShader()
+{
+    static const QString shader = QStringLiteral(R"(
+ attribute highp vec4 position;
+
+ uniform highp mat4 positionMatrix;
+ uniform highp mat4 sourceMatrix;
+ uniform highp mat4 patternMatrix;
+
+ varying highp vec2 sourceCoord;
+ varying highp vec2 patternCoord;
+
+ void backgroundMain() {
+     gl_Position = positionMatrix * position;
+     sourceCoord = (sourceMatrix * gl_Position).xy;
+     patternCoord = (patternMatrix * gl_Position).xy;
+ }
+)");
+    return shader;
+}
+
+static const QString &defaultFragmentShader()
+{
+    static const QString shader = QStringLiteral(R"(
+ uniform lowp sampler2D sourceTexture;
+ uniform lowp sampler2D patternTexture;
+
+ varying highp vec2 sourceCoord;
+ varying highp vec2 patternCoord;
+
+ void backgroundMain() {
+     lowp vec4 pattern = texture2D(patternTexture, patternCoord) * 0.1;
+
+     gl_FragColor = background2D(sourceTexture, sourceCoord);
+     gl_FragColor = (gl_FragColor * (1.0 - pattern.a)) + pattern;
+ }
+)");
+    return shader;
+}
+
+Material::Material(QObject *parent)
+    : QObject(parent)
+    , m_vertexShader(defaultVertexShader())
+    , m_fragmentShader(defaultFragmentShader())
+{
+}
+
+Material::~Material()
+{
+}
+
+void Material::markShaderChanged()
+{
+    if (!m_shaderChanged) {
+        m_shaderChanged = true;
+        if (!m_attributesChanged) {
+            emit materialChanged();
+        }
+    }
+}
+
+void Material::updateAttributes()
+{
+    if (!m_attributesChanged) {
+        m_attributesChanged = true;
+        if (!m_shaderChanged) {
+            emit materialChanged();
+        }
+    }
+}
+
+void Material::setVertexShader(const QString &shader)
+{
+    if (m_vertexShader != shader) {
+        m_vertexShader = shader;
+        emit vertexShaderChanged();
+        markShaderChanged();
+    }
+}
+
+void Material::resetVertexShader()
+{
+    setVertexShader(defaultVertexShader());
+}
+
+void Material::setFragmentShader(const QString &shader)
+{
+    if (m_fragmentShader != shader) {
+        m_fragmentShader = shader;
+        emit fragmentShaderChanged();
+        markShaderChanged();
+    }
+}
+
+void Material::resetFragmentShader()
+{
+    setFragmentShader(defaultFragmentShader());
+}
+
+void Material::setPatternSize(const QSizeF &size)
+{
+    if (m_patternSize != size) {
+        m_patternSize = size;
+        emit patternSizeChanged();
+        updateAttributes();
+    }
+}
+
+void Material::resetPatternSize()
+{
+    setPatternSize(QSizeF());
+}
+
+void Material::setBlending(bool blending)
+{
+    if (m_blending != blending) {
+        m_blending = blending;
+        emit blendingChanged();
+        updateAttributes();
+    }
+}
+
+void Material::addVisible()
+{
+    if (++m_visibleCount == 1) {
+        emit visibleChanged();
+    }
+}
+
+void Material::releaseVisible()
+{
+    if (--m_visibleCount == 0) {
+        emit visibleChanged();
+    }
+}
+
+QSGNode *Material::updatePaintNode(QSGNode *oldNode, Background *background)
+{
+    BackgroundNode *node = static_cast<BackgroundNode *>(oldNode);
+
+    const QRectF rectangle = background->boundingRect();
+    if (rectangle.isEmpty() || m_vertexShader.isEmpty() || m_fragmentShader.isEmpty()) {
+        delete node;
+        return nullptr;
+    }
+
+    if (m_shaderChanged) {
+        m_shaderChanged = false;
+        ++m_serial;
+    }
+    m_attributesChanged = false;
+
+    if (!m_state || m_state->serial != m_serial) {
+        m_state = new BackgroundState(m_vertexShader, m_fragmentShader, m_serial);
+    }
+
+    if (node && node->shaderSerial() != m_serial) {
+        delete node;
+        node = nullptr;
+    }
+    if (!node) {
+        node = new BackgroundNode(m_state);
+    }
+
+    node->setGeometry(rectangle, background->radius(), background->roundedCorners());
+    node->setBlending(m_blending);
+
+    bool changed = node->setTransformItem(background->transformItem());
+    changed |= node->setFillMode(background->fillMode());
+    changed |= node->setPatternSize(m_patternSize);
+    changed |= node->setSource(background->sourceItem());
+    changed |= node->setPattern(background->patternItem());
+    changed |= node->setUniforms(this, background, qmlEngine(background), background->window());
+
+    if (changed) {
+        node->materialChanged();
+    }
+    return node;
+}
+
+}}}

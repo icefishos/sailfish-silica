@@ -2,14 +2,18 @@
 
 #include "kernel.h"
 
-#include <QtMath>
+#include <algorithm>
+#include <cmath>
 
 namespace Sailfish { namespace Silica { namespace Background {
 
-class KernelPrivate : public QSharedData {
+// Only one half is stored: the weight of the centre and those of one side.
+class KernelPrivate : public QSharedData
+{
 public:
     Kernel::SampleSize size = Kernel::SampleSize5;
-    QVector<float> data;
+    int count = 0;
+    float weights[17] = {};
 };
 
 Kernel::Kernel()
@@ -17,16 +21,21 @@ Kernel::Kernel()
 {
 }
 
+Kernel::Kernel(KernelPrivate *d)
+    : d(d)
+{
+}
+
 Kernel::Kernel(const Kernel &kernel) = default;
 Kernel::Kernel(Kernel &&kernel) = default;
 Kernel::~Kernel() = default;
-
 Kernel &Kernel::operator=(const Kernel &kernel) = default;
 Kernel &Kernel::operator=(Kernel &&kernel) = default;
 
 bool Kernel::operator==(const Kernel &kernel) const
 {
-    return d->size == kernel.d->size && d->data == kernel.d->data;
+    return d == kernel.d || (d->size == kernel.d->size && d->count == kernel.d->count
+            && std::equal(std::begin(d->weights), std::end(d->weights), kernel.d->weights));
 }
 
 bool Kernel::operator!=(const Kernel &kernel) const
@@ -36,7 +45,7 @@ bool Kernel::operator!=(const Kernel &kernel) const
 
 bool Kernel::isNull() const
 {
-    return d->data.isEmpty();
+    return d->count == 0;
 }
 
 Kernel::SampleSize Kernel::sampleSize() const
@@ -46,55 +55,45 @@ Kernel::SampleSize Kernel::sampleSize() const
 
 float *Kernel::weights() const
 {
-    return const_cast<float*>(d->data.constData());
+    return d->weights;
 }
 
 int Kernel::weightCount() const
 {
-    return d->data.size();
+    return d->count;
 }
 
 int Kernel::weightCountForSampleSize(SampleSize size)
 {
-    // 1D kernel length for separable convolution; mapping by enum index
-    static const int map[] = { 5, 9, 13, 17, 21, 25, 29, 33 };
-    const int idx = static_cast<int>(size);
-    return map[qBound(0, idx, int(sizeof(map)/sizeof(map[0])) - 1)];
+    return 2 * size + 3;
 }
 
 Kernel Kernel::gaussian(SampleSize sampleSize, qreal deviation)
 {
-    const int count = weightCountForSampleSize(sampleSize);
-    QVector<float> w(count);
-    const float sigma = deviation > 0 ? float(deviation) : float(count) / 6.0f; // heuristic
-    const float twoSigma2 = 2.0f * sigma * sigma;
-    const int mid = count / 2;
-    float sum = 0.0f;
-    for (int i = 0; i < count; ++i) {
-        const int x = i - mid;
-        const float val = qExp(-(x * x) / twoSigma2);
-        w[i] = val;
-        sum += val;
+    sampleSize = SampleSize(qBound<int>(SampleSize5, sampleSize, SampleSize33));
+    const float sigma = deviation != 0 ? float(deviation) : 1.2f * (sampleSize + 2);
+
+    KernelPrivate * const d = new KernelPrivate;
+    d->size = sampleSize;
+    d->count = weightCountForSampleSize(sampleSize);
+    float sum = 0;
+    for (int i = 0; i < d->count; ++i) {
+        d->weights[i] = std::exp(-(i * i) / (2 * sigma * sigma));
+        sum += i == 0 ? d->weights[i] : 2 * d->weights[i];
     }
-    // normalize
-    for (int i = 0; i < count; ++i) w[i] /= sum;
-    return fromWeights(w);
+    for (int i = 0; i < d->count; ++i) {
+        d->weights[i] /= sum;
+    }
+    return Kernel(d);
 }
 
 Kernel Kernel::fromWeights(const float *weights, int count)
 {
-    Kernel k;
-    k.d->data = QVector<float>(weights, weights + count);
-    // choose closest enum by count
-    const int sizes[] = {5,9,13,17,21,25,29,33};
-    int idx = 0;
-    int bestDelta = INT_MAX;
-    for (int i = 0; i < int(sizeof(sizes)/sizeof(sizes[0])); ++i) {
-        int delta = qAbs(sizes[i] - count);
-        if (delta < bestDelta) { bestDelta = delta; idx = i; }
-    }
-    k.d->size = static_cast<SampleSize>(idx);
-    return k;
+    KernelPrivate * const d = new KernelPrivate;
+    d->size = SampleSize33;
+    d->count = weightCountForSampleSize(d->size);
+    std::copy_n(weights, qBound(0, count, d->count), d->weights);
+    return Kernel(d);
 }
 
 Kernel Kernel::fromWeights(const QVector<float> &weights)
@@ -102,11 +101,4 @@ Kernel Kernel::fromWeights(const QVector<float> &weights)
     return fromWeights(weights.constData(), weights.size());
 }
 
-Kernel::Kernel(KernelPrivate *priv)
-    : d(priv)
-{
-}
-
 }}}
-
-

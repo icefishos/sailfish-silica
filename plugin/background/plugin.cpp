@@ -3,7 +3,10 @@
 #include <QQmlEngine>
 #include "squareimageprovider.h"
 #include "silicabackground/abstractfilter.h"
+#include "silicabackground/background_p.h"
+#include "silicabackground/fill.h"
 #include "silicabackground/filteredimage.h"
+#include "../qmlkernel.h"
 
 class SailfishSilicaBackgroundPlugin : public QQmlExtensionPlugin
 {
@@ -26,6 +29,11 @@ public:
 
             qmlRegisterUncreatableType<Sailfish::Silica::Background::AbstractFilter>(uri, 1, 0, "AbstractFilter", "AbstractFilter is a base class");
             qmlRegisterType<Sailfish::Silica::Background::FilteredImage>(uri, 1, 0, "FilteredImage");
+            qmlRegisterType<Sailfish::Silica::Background::Background>(uri, 1, 0, "Background");
+            qmlRegisterUncreatableType<Sailfish::Silica::Background::Corners>(uri, 1, 0, "Corners", "Corners is an enum type");
+            qmlRegisterUncreatableType<Sailfish::Silica::Background::Fill>(uri, 1, 0, "Fill", "Fill is an enum type");
+            qmlRegisterSingletonType<QmlKernel>(uri, 1, 0, "Kernel",
+                [](QQmlEngine *, QJSEngine *) -> QObject * { return new QmlKernel; });
         }
     }
 };
