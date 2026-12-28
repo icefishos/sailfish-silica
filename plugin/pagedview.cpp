@@ -59,6 +59,12 @@ PagedView::PagedView(QQuickItem *parent)
 {
     QQmlEngine::setObjectOwnership(m_contentItem, QQmlEngine::CppOwnership);
     m_contentItem->setFocus(true);
+    const auto resized = [this] {
+        m_sizeDirty = true;
+        polish();
+    };
+    connect(m_contentItem, &QQuickItem::widthChanged, this, resized);
+    connect(m_contentItem, &QQuickItem::heightChanged, this, resized);
     setFlag(ItemIsFocusScope);
     setAcceptedMouseButtons(Qt::LeftButton);
     setFiltersChildMouseEvents(true);
@@ -546,9 +552,9 @@ void PagedView::itemChange(ItemChange change, const ItemChangeData &data)
 void PagedView::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     Silica::Control::geometryChanged(newGeometry, oldGeometry);
-    m_contentItem->setSize(newGeometry.size());
-    m_sizeDirty = true;
-    polish();
+    // Only the implicit size, so that QML can give the content item its own.
+    m_contentItem->setImplicitWidth(newGeometry.width());
+    m_contentItem->setImplicitHeight(newGeometry.height());
 }
 
 void PagedView::itemGeometryChanged(QQuickItem *, QQuickGeometryChange change, const QRectF &)
