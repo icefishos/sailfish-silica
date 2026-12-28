@@ -31,8 +31,6 @@ add_library(sailfishsilica SHARED
     silicabackground/filteredimage.cpp
 )
 
-target_include_directories(sailfishsilica PRIVATE /usr/include/sailfishsilicabackground)
-
 # Link Qt5 libraries
 target_link_libraries(sailfishsilica
     Qt5::Core
@@ -40,7 +38,7 @@ target_link_libraries(sailfishsilica
     Qt5::Quick
     Qt5::QuickPrivate
     PkgConfig::MLITE5
-    sailfishsilicabackground-qt5
+    PkgConfig::SILICA_BACKGROUND
 )
 
 # Set library properties

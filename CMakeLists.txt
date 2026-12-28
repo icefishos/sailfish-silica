@@ -13,6 +13,9 @@ find_package(Qt5 COMPONENTS Core DBus Gui Quick Qml REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MLITE5 REQUIRED IMPORTED_TARGET mlite5)
 
+# Find the ambience background library
+pkg_check_modules(SILICA_BACKGROUND REQUIRED IMPORTED_TARGET sailfishsilicabackground-qt5)
+
 # Needed to mark opaque parts of windows
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 
