@@ -168,7 +168,7 @@ void ThemeIconResolver::addIconRoot(const QString &path) {
 }
 
 IconInfo ThemeIconResolver::resolveIcon(const QString &id) const {
-    return resolveIcon(id, Theme::LightOnDark);
+    return resolveIcon(id, Theme::instance()->colorScheme());
 }
 
 IconInfo ThemeIconResolver::resolveIcon(const QString &id, Theme::ColorScheme colorScheme) const {
@@ -222,7 +222,7 @@ IconInfo ThemeIconResolver::resolveIcon(const QString &id, Theme::ColorScheme co
 }
 
 QString ThemeIconResolver::resolvePath(const QString &id) const {
-    return resolvePath(id, Theme::LightOnDark);
+    return resolvePath(id, Theme::instance()->colorScheme());
 }
 
 QString ThemeIconResolver::resolvePath(const QString &id, Theme::ColorScheme colorScheme) const {

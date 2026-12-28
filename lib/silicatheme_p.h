@@ -11,6 +11,7 @@
 #include <MGConfItem>
 #include <QScreen>
 #include <QImageReader>
+#include <QBasicTimer>
 #include <QGuiApplication>
 
 namespace Silica {
@@ -32,6 +33,60 @@ enum class ColorIndex {
     ColorCount
 };
 
+class ThemeSettings : public MDConfGroup
+{
+    Q_OBJECT
+    Q_PROPERTY(int color_scheme WRITE setColorScheme)
+
+public:
+    explicit ThemeSettings(ThemePrivate *theme);
+    using MDConfGroup::resolveMetaObject;
+
+    void setColorScheme(int scheme);
+
+private:
+    ThemePrivate *m_theme;
+};
+
+// The wallpaper. Like the colours, a change waits for the theme to call update().
+class ThemeBackground : public MDConfGroup
+{
+    Q_OBJECT
+    Q_PROPERTY(QString app_picture_filename WRITE setAppPicture)
+    Q_PROPERTY(QString home_picture_filename WRITE setHomePicture)
+    Q_PROPERTY(QString pattern WRITE setPattern)
+    Q_PROPERTY(QString material WRITE setMaterial)
+    Q_PROPERTY(QString filter WRITE setFilter)
+
+public:
+    struct Values {
+        QUrl appPicture;
+        QUrl homePicture;
+        QUrl pattern;
+        QString material;
+        QString filter;
+    };
+
+    explicit ThemeBackground(ThemePrivate *theme);
+    using MDConfGroup::resolveMetaObject;
+
+    const Values &values() const { return m_values; }
+    void update();
+
+    void setAppPicture(const QString &path) { change(&Values::appPicture, QUrl::fromLocalFile(path)); }
+    void setHomePicture(const QString &path) { change(&Values::homePicture, QUrl::fromLocalFile(path)); }
+    void setPattern(const QString &name) { change(&Values::pattern, QUrl(QLatin1String("image://theme/") + name)); }
+    void setMaterial(const QString &material) { change(&Values::material, material); }
+    void setFilter(const QString &filter) { change(&Values::filter, filter); }
+
+private:
+    template <typename T> void change(T Values::*member, const T &value);
+
+    ThemePrivate *m_theme;
+    Values m_values;
+    Values m_pending;
+};
+
 class ThemePrivate : public QObject
 {
     Q_OBJECT
@@ -40,27 +95,20 @@ public:
     ThemePrivate();
     static ThemePrivate *instance();
     ThemeColors *themeColors() { return m_themeColors.data(); }
+    const ThemeBackground::Values &background() const { return m_background.values(); }
+
+    void setColorScheme(Theme::ColorScheme scheme);
+    void setConfiguredColorScheme(int scheme);
+
+    // Colour and wallpaper changes are collected and applied together a moment later.
+    void scheduleUpdate();
+    void deferUpdates();
+    void releaseUpdates();
 
     Theme::ColorScheme m_colorScheme;
     qreal m_pixelRatio;
     QString m_fontFamilyHeading;
     QString m_fontFamily;
-    QColor m_highlightColor;
-    QColor m_highlightBackgroundColor;
-    QColor m_highlightDimmerColor;
-    QColor m_primaryColor;
-    QColor m_secondaryColor;
-    QColor m_overlayBackgroundColor;
-    QColor m_secondaryHighlightColor;
-    QColor m_backgroundGlowColor;
-    QColor m_errorColor;
-    QColor m_wallpaperOverlayColor;
-    QColor m_coverOverlayColor;
-    QUrl m_backgroundImage;
-    QUrl m_homeBackgroundImage;
-    QUrl m_patternImage;
-    QString m_backgroundMaterial;
-    QString m_wallpaperFilter;
 
     // Font sizes
     int m_fontSizeTiny;
@@ -121,7 +169,6 @@ public:
     qreal m_maximumFlickVelocity;
     float m_pageStackIndicatorWidth;
     float m_highlightBackgroundOpacity;
-    int m_startDragDistance;
     int m_minimumPressHighlightTime;
 
     // Opacity values
@@ -140,6 +187,14 @@ public:
     QString highlightText(const QString &text, const QVariant &pattern, const QColor &color) const;
 
 signals:
+    void colorSchemeChanged();
+    void colorChanged(int index);
+    void backgroundImageChanged();
+    void homeBackgroundImageChanged();
+    void patternImageChanged();
+    void backgroundMaterialChanged();
+    void wallpaperFilterChanged();
+    void ambienceAboutToChange();
     void fontSizeTinyChanged();
     void fontSizeExtraSmallChanged(); 
     void fontSizeSmallChanged();
@@ -148,29 +203,46 @@ signals:
     void fontSizeExtraLargeChanged();
     void fontSizeHugeChanged();
 
+protected:
+    void timerEvent(QTimerEvent *event) override;
+
 private:
-    bool m_autoScaleThemeConfValue;
+    bool m_autoScaleThemeConfValue = false;
+    bool m_explicitColorScheme = false;
+    bool m_updatePending = false;
+    int m_deferCount = 0;
+    Theme::ColorScheme m_pendingColorScheme;
+    QBasicTimer m_updateTimer;
     MGConfItem m_gcFontSizeCategory;
     MGConfItem m_gcFontSizeMultiplier; 
     MGConfItem m_gcFontSizeThreshold;
-    MDConfGroup m_settings;
+    ThemeSettings m_settings;
+    ThemeBackground m_background;
     QScopedPointer<ThemeColors> m_themeColors;
-    QMetaObject m_themeBackground;
-    QMetaObject m_lightOnDarkDistanceField;
-    QMetaObject m_darkOnLightDistanceField;
     QStringList m_launcherIconDirectories;
 
     void updateFontSizes();
-    void commitAmbienceUpdate();
+    void applyUpdate();
     void processTextChunk(QString &result, QString &remainingText, 
         int matchStart, int matchLength,
         const QString &format) const;
 
     // Theme parameter handling
     void loadThemeParameters();
-    QVariant themeParamValue(const QVariant &defaultValue, const QString &param) const;
-    QSize scaleSize(const QSize &size) const;
+    QString themeParam(const QString &defaultValue, const QString &name) const;
+    int themeParam(int defaultValue, const QString &name) const;
+    qreal themeParam(qreal defaultValue, const QString &name) const;
+    template <typename T> T scaledParam(T defaultValue, const QString &name) const;
+    void loadCoverSizes();
 };
+
+template <typename T>
+void ThemeBackground::change(T Values::*member, const T &value)
+{
+    m_pending.*member = value;
+    if (m_values.*member != value)
+        m_theme->scheduleUpdate();
+}
 
 } // namespace Silica
 

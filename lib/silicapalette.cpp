@@ -4,225 +4,164 @@
 
 namespace Silica {
 
-PalettePrivate::PalettePrivate()
-    : m_colorScheme(Theme::LightOnDark)
-    , m_explicitColorScheme(false)
-    , q_ptr(nullptr)
-    , m_parent(nullptr)
+PalettePrivate::PalettePrivate(Palette *q)
+    : q_ptr(q)
     , m_themeColors(ThemePrivate::instance()->themeColors())
-    , m_explicitColors{}
 {
 }
 
-QColor& PalettePrivate::colorFromIndex(ColorIndex index)
+void PalettePrivate::init()
 {
-    switch (index) {
-    case ColorIndex::Primary: return m_primaryColor;
-    case ColorIndex::Secondary: return m_secondaryColor;
-    case ColorIndex::Highlight: return m_highlightColor;
-    case ColorIndex::SecondaryHighlight: return m_secondaryHighlightColor;
-    case ColorIndex::HighlightBackground: return m_highlightBackgroundColor;
-    case ColorIndex::HighlightDimmer: return m_highlightDimmerColor;
-    case ColorIndex::OverlayBackground: return m_overlayBackgroundColor;
-    case ColorIndex::BackgroundGlow: return m_backgroundGlowColor;
-    case ColorIndex::Error: return m_errorColor;
-    case ColorIndex::WallpaperOverlay: return m_wallpaperOverlayColor;
-    case ColorIndex::CoverOverlay: return m_coverOverlayColor;
-    default:
-        Q_ASSERT_X(false, "PalettePrivate::colorFromIndex", "Invalid color index");
-        return m_primaryColor;
-    }
-}
-
-void PalettePrivate::setColorScheme(Theme::ColorScheme scheme, bool isExplicit)
-{
-    m_explicitColorScheme = isExplicit;
-
-    if (m_colorScheme != scheme) {
-        m_colorScheme = scheme;
-
-        if (q_ptr) {
-            emit q_ptr->colorSchemeChanged();
-        }
-
-        // Propagate to child palettes that don't have explicit color scheme
-        for (PalettePrivate *child : m_children) {
-            if (!child->m_explicitColorScheme) {
-                child->setColorScheme(scheme, false);
-            }
-        }
-
-        updateColors();
-    }
-}
-
-void PalettePrivate::emitColorChanged(ColorIndex index)
-{
-    if (!q_ptr) {
-        return;
-    }
-
-    switch (index) {
-    case ColorIndex::Primary:
-        emit q_ptr->primaryColorChanged();
-        break;
-    case ColorIndex::Secondary:
-        emit q_ptr->secondaryColorChanged();
-        break;
-    case ColorIndex::Highlight:
-        emit q_ptr->highlightColorChanged();
-        break;
-    case ColorIndex::SecondaryHighlight:
-        emit q_ptr->secondaryHighlightColorChanged();
-        break;
-    case ColorIndex::HighlightBackground:
-        emit q_ptr->highlightBackgroundColorChanged();
-        break;
-    case ColorIndex::HighlightDimmer:
-        emit q_ptr->highlightDimmerColorChanged();
-        break;
-    case ColorIndex::OverlayBackground:
-        emit q_ptr->overlayBackgroundColorChanged();
-        break;
-    case ColorIndex::BackgroundGlow:
-        emit q_ptr->backgroundGlowColorChanged();
-        break;
-    case ColorIndex::Error:
-        emit q_ptr->errorColorChanged();
-        break;
-    case ColorIndex::WallpaperOverlay:
-        emit q_ptr->wallpaperOverlayColorChanged();
-        break;
-    case ColorIndex::CoverOverlay:
-        emit q_ptr->coverOverlayColorChanged();
-        break;
-    default:
-        Q_ASSERT_X(false, "PalettePrivate::emitColorChanged", "Invalid color index");
-    }
-}
-
-void PalettePrivate::setColor(ColorIndex index, const QColor &color, bool isExplicit)
-{
-    m_explicitColors[static_cast<size_t>(index)] = isExplicit;
-    QColor &currentColor = colorFromIndex(index);
-
-    if (currentColor != color) {
-        currentColor = color;
-        emitColorChanged(index);
-
-        // Handle derivative colors when highlight color changes
-        if (index == ColorIndex::Highlight && !color.isValid()) {
-            resetDerivativeColors();
-        }
-
-        // Propagate to child palettes that don't have explicit colors
-        for (PalettePrivate *child : m_children) {
-            if (!child->m_explicitColors[static_cast<size_t>(index)]) {
-                child->resetColor(index);
-            }
-        }
-    }
-}
-
-void PalettePrivate::resetDerivativeColors()
-{
-    static const ColorIndex derivatives[] = {
-        ColorIndex::SecondaryHighlight,
-        ColorIndex::HighlightBackground,
-        ColorIndex::HighlightDimmer,
-        ColorIndex::BackgroundGlow,
-        ColorIndex::CoverOverlay
-    };
-
-    for (ColorIndex index : derivatives) {
-        if (!m_explicitColors[static_cast<size_t>(index)]) {
-            resetColor(index);
-        }
-    }
-}
-
-void PalettePrivate::resetColor(ColorIndex index)
-{
-    setColor(index, derivativeColor(index), false);
-}
-
-QColor PalettePrivate::derivativeColor(ColorIndex index) const
-{
-    if (m_parent) {
-        return m_parent->derivativeColor(index);
-    }
-
-    // We map directly to the same ColorIndex enum
-    return m_themeColors->color(index);
-}
-
-void PalettePrivate::updateParent(PalettePrivate* parent)
-{
-    if (m_parent == parent)
-        return;
-
-    if (m_parent)
-        m_parent->m_children.remove(this);
-
-    m_parent = parent;
-
-    if (m_parent)
-        m_parent->m_children.insert(this);
-    else if (m_themeColors)
-        m_themeColors->addPalette(this);
-
+    m_themeColors->addPalette(this);
     updateColors();
 }
 
 PalettePrivate::~PalettePrivate()
 {
+    while (PalettePrivate *child = m_children) {
+        child->m_parent = nullptr;
+        m_themeColors->addPalette(child);
+    }
+    unlink();
+}
+
+void PalettePrivate::linkTo(PalettePrivate **list)
+{
+    unlink();
+    m_next = *list;
+    m_previous = list;
+    if (m_next)
+        m_next->m_previous = &m_next;
+    *list = this;
+}
+
+void PalettePrivate::unlink()
+{
+    if (m_previous)
+        *m_previous = m_next;
+    if (m_next)
+        m_next->m_previous = m_previous;
+    m_next = nullptr;
+    m_previous = nullptr;
+}
+
+Theme::ColorScheme PalettePrivate::parentColorScheme() const
+{
+    return m_parent ? m_parent->m_colorScheme : ThemePrivate::instance()->m_colorScheme;
+}
+
+const QColor &PalettePrivate::parentColor(ColorIndex index) const
+{
+    return m_parent ? m_parent->color(index) : m_themeColors->color(index);
+}
+
+void PalettePrivate::setColorScheme(Theme::ColorScheme scheme)
+{
+    m_explicitColorScheme = true;
+    if (m_colorScheme != scheme)
+        applyColorScheme(scheme);
+}
+
+void PalettePrivate::resetColorScheme()
+{
+    m_explicitColorScheme = false;
+    followColorScheme();
+}
+
+void PalettePrivate::followColorScheme()
+{
+    if (!m_explicitColorScheme && m_colorScheme != parentColorScheme())
+        applyColorScheme(parentColorScheme());
+}
+
+void PalettePrivate::applyColorScheme(Theme::ColorScheme scheme)
+{
+    m_colorScheme = scheme;
+    emit q_ptr->colorSchemeChanged();
+    forEach(m_children, [](PalettePrivate *child) { child->followColorScheme(); });
+    updateColors();
+}
+
+void PalettePrivate::setColor(ColorIndex index, const QColor &color, bool isExplicit)
+{
+    static void (Palette::* const signalOf[])() = {
+        &Palette::primaryColorChanged,
+        &Palette::secondaryColorChanged,
+        &Palette::highlightColorChanged,
+        &Palette::secondaryHighlightColorChanged,
+        &Palette::highlightBackgroundColorChanged,
+        &Palette::highlightDimmerColorChanged,
+        &Palette::overlayBackgroundColorChanged,
+        &Palette::backgroundGlowColorChanged,
+        &Palette::errorColorChanged,
+        &Palette::wallpaperOverlayColorChanged,
+        &Palette::coverOverlayColorChanged
+    };
+
+    m_explicit[int(index)] = isExplicit;
+    if (m_colors[int(index)] == color)
+        return;
+
+    m_colors[int(index)] = color;
+    emit (q_ptr->*signalOf[int(index)])();
+
+    if (index == ColorIndex::Highlight) {
+        for (ColorIndex derived : { ColorIndex::SecondaryHighlight, ColorIndex::HighlightBackground,
+                                    ColorIndex::HighlightDimmer, ColorIndex::BackgroundGlow,
+                                    ColorIndex::CoverOverlay }) {
+            if (!m_explicit[int(derived)])
+                resetColor(derived);
+        }
+    }
+
+    forEach(m_children, [index](PalettePrivate *child) {
+        if (!child->isExplicit(index))
+            child->resetColor(index);
+    });
+}
+
+void PalettePrivate::resetColor(ColorIndex index)
+{
+    // A palette with its own scheme or highlight derives its colours instead of inheriting them.
+    if (m_explicitColorScheme || m_explicit[int(ColorIndex::Highlight)]) {
+        const QColor highlight = index == ColorIndex::Highlight ? parentColor(index) : color(ColorIndex::Highlight);
+        setColor(index, ThemeColors::colorForScheme(index, m_colorScheme, highlight), false);
+    } else {
+        setColor(index, QColor(parentColor(index)), false);
+    }
+}
+
+void PalettePrivate::updateParent(PalettePrivate *parent)
+{
+    if (m_parent == parent)
+        return;
+
+    m_parent = parent;
+    if (m_parent)
+        linkTo(&m_parent->m_children);
+    else
+        m_themeColors->addPalette(this);
+    updateColors();
 }
 
 void PalettePrivate::updateColors()
 {
-    if (!m_explicitColorScheme) {
-        Theme::ColorScheme themeScheme = m_parent ? m_parent->m_colorScheme
-            : ThemePrivate::instance()->m_colorScheme;
-        if (m_colorScheme != themeScheme) {
-            setColorScheme(themeScheme, false);
-            return; // setColorScheme will call updateColors() again, so we're done
-        }
+    if (!m_explicitColorScheme && m_colorScheme != parentColorScheme()) {
+        applyColorScheme(parentColorScheme());
+        return;
     }
 
-    // For each color index, if not explicitly set, derive value
-    const ColorIndex allIndices[] = {
-        ColorIndex::Primary,
-        ColorIndex::Secondary,
-        ColorIndex::Highlight,
-        ColorIndex::SecondaryHighlight,
-        ColorIndex::HighlightBackground,
-        ColorIndex::HighlightDimmer,
-        ColorIndex::OverlayBackground,
-        ColorIndex::BackgroundGlow,
-        ColorIndex::Error,
-        ColorIndex::WallpaperOverlay,
-        ColorIndex::CoverOverlay
-    };
-
-    for (ColorIndex idx : allIndices) {
-        if (!m_explicitColors[static_cast<size_t>(idx)]) {
-            QColor value = derivativeColor(idx);
-            QColor &ref = colorFromIndex(idx);
-            if (ref != value) {
-                ref = value;
-                emitColorChanged(idx);
-            }
-        }
+    for (int i = 0; i < int(ColorIndex::ColorCount); ++i) {
+        if (!m_explicit[i])
+            resetColor(ColorIndex(i));
     }
 }
 
 Palette::Palette(QObject *parent)
     : QObject(parent)
-    , d_ptr(new PalettePrivate)
+    , d_ptr(new PalettePrivate(this))
 {
-    d_ptr->q_ptr = this;  // Set back-pointer to public class
-    d_ptr->m_themeColors->addPalette(d_ptr.get());
-    d_ptr->updateColors();
+    d_ptr->init();
 }
 
 Palette::~Palette()
@@ -231,162 +170,162 @@ Palette::~Palette()
 
 Theme::ColorScheme Palette::colorScheme() const
 {
-    return d_ptr->m_colorScheme;
+    return d_ptr->colorScheme();
 }
 
 void Palette::setColorScheme(Theme::ColorScheme scheme)
 {
-    d_ptr->setColorScheme(scheme, true);
+    d_ptr->setColorScheme(scheme);
 }
 
 void Palette::resetColorScheme()
 {
-    setColorScheme(Theme::LightOnDark);
+    d_ptr->resetColorScheme();
 }
 
 QColor Palette::primaryColor() const
 {
-    return d_ptr->m_primaryColor;
+    return d_ptr->color(ColorIndex::Primary);
 }
 
 void Palette::setPrimaryColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::Primary, color, true);
+    d_ptr->setColor(ColorIndex::Primary, color);
 }
 
 void Palette::resetPrimaryColor()
 {
-    setPrimaryColor(QColor());
+    d_ptr->resetColor(ColorIndex::Primary);
 }
 
 QColor Palette::secondaryColor() const
 {
-    return d_ptr->m_secondaryColor;
+    return d_ptr->color(ColorIndex::Secondary);
 }
 
 void Palette::setSecondaryColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::Secondary, color, true);
+    d_ptr->setColor(ColorIndex::Secondary, color);
 }
 
 void Palette::resetSecondaryColor() const
 {
-    const_cast<Palette*>(this)->setSecondaryColor(QColor());
+    d_ptr->resetColor(ColorIndex::Secondary);
 }
 
 QColor Palette::highlightColor() const
 {
-    return d_ptr->m_highlightColor;
+    return d_ptr->color(ColorIndex::Highlight);
 }
 
 void Palette::setHighlightColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::Highlight, color, true);
+    d_ptr->setColor(ColorIndex::Highlight, color);
 }
 
 void Palette::resetHighlightColor()
 {
-    setHighlightColor(QColor());
+    d_ptr->resetColor(ColorIndex::Highlight);
 }
 
 QColor Palette::secondaryHighlightColor() const
 {
-    return d_ptr->m_secondaryHighlightColor;
+    return d_ptr->color(ColorIndex::SecondaryHighlight);
 }
 
 void Palette::setSecondaryHighlightColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::SecondaryHighlight, color, true);
+    d_ptr->setColor(ColorIndex::SecondaryHighlight, color);
 }
 
 void Palette::resetSecondaryHighlightColor()
 {
-    setSecondaryHighlightColor(QColor());
+    d_ptr->resetColor(ColorIndex::SecondaryHighlight);
 }
 
 QColor Palette::highlightBackgroundColor()
 {
-    return d_ptr->m_highlightBackgroundColor;
+    return d_ptr->color(ColorIndex::HighlightBackground);
 }
 
 void Palette::setHighlightBackgroundColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::HighlightBackground, color, true);
+    d_ptr->setColor(ColorIndex::HighlightBackground, color);
 }
 
 void Palette::resetHighlightBackgroundColor()
 {
-    setHighlightBackgroundColor(QColor());
+    d_ptr->resetColor(ColorIndex::HighlightBackground);
 }
 
 QColor Palette::highlightDimmerColor()
 {
-    return d_ptr->m_highlightDimmerColor;
+    return d_ptr->color(ColorIndex::HighlightDimmer);
 }
 
 void Palette::setHighlightDimmerColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::HighlightDimmer, color, true);
+    d_ptr->setColor(ColorIndex::HighlightDimmer, color);
 }
 
 void Palette::resetHighlightDimmerColor()
 {
-    setHighlightDimmerColor(QColor());
+    d_ptr->resetColor(ColorIndex::HighlightDimmer);
 }
 
 QColor Palette::overlayBackgroundColor() const
 {
-    return d_ptr->m_overlayBackgroundColor;
+    return d_ptr->color(ColorIndex::OverlayBackground);
 }
 
 void Palette::setOverlayBackgroundColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::OverlayBackground, color, true);
+    d_ptr->setColor(ColorIndex::OverlayBackground, color);
 }
 
 void Palette::resetOverlayBackgroundColor()
 {
-    setOverlayBackgroundColor(QColor());
+    d_ptr->resetColor(ColorIndex::OverlayBackground);
 }
 
 QColor Palette::backgroundGlowColor() const
 {
-    return d_ptr->m_backgroundGlowColor;
+    return d_ptr->color(ColorIndex::BackgroundGlow);
 }
 
 void Palette::setBackgroundGlowColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::BackgroundGlow, color, true);
+    d_ptr->setColor(ColorIndex::BackgroundGlow, color);
 }
 
 void Palette::resetBackgroundGlowColor()
 {
-    setBackgroundGlowColor(QColor());
+    d_ptr->resetColor(ColorIndex::BackgroundGlow);
 }
 
 QColor Palette::errorColor() const
 {
-    return d_ptr->m_errorColor;
+    return d_ptr->color(ColorIndex::Error);
 }
 
 void Palette::setErrorColor(const QColor &color)
 {
-    d_ptr->setColor(ColorIndex::Error, color, true);
+    d_ptr->setColor(ColorIndex::Error, color);
 }
 
 void Palette::resetErrorColor()
 {
-    setErrorColor(QColor());
+    d_ptr->resetColor(ColorIndex::Error);
 }
 
 QColor Palette::wallpaperOverlayColor() const
 {
-    return d_ptr->m_wallpaperOverlayColor;
+    return d_ptr->color(ColorIndex::WallpaperOverlay);
 }
 
 QColor Palette::coverOverlayColor() const
 {
-    return d_ptr->m_coverOverlayColor;
+    return d_ptr->color(ColorIndex::CoverOverlay);
 }
 
 } // namespace Silica

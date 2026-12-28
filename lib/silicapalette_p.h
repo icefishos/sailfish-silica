@@ -1,59 +1,71 @@
 #ifndef SILICAPALETTE_P_H
 #define SILICAPALETTE_P_H
 
-#include <silicapalette.h>
-#include <silicatheme.h>
+#include "silicapalette.h"
 #include "themecolors.h"
-#include <QSet>
-#include <array>
+
+#include <QPointer>
+#include <QVector>
 
 namespace Silica {
 
 class PalettePrivate
 {
 public:
-    Q_DECLARE_PUBLIC(Palette)
+    static PalettePrivate *get(Palette *palette) { return palette->d_func(); }
 
-    static PalettePrivate *get(Palette *palette) {
-        return palette->d_func();
+    explicit PalettePrivate(Palette *q);
+    ~PalettePrivate();
+    void init();
+
+    Theme::ColorScheme colorScheme() const { return m_colorScheme; }
+    void setColorScheme(Theme::ColorScheme scheme);
+    void resetColorScheme();
+    bool hasExplicitColorScheme() const { return m_explicitColorScheme; }
+    // Take over the parent's scheme, unless this palette has its own.
+    void followColorScheme();
+
+    const QColor &color(ColorIndex index) const { return m_colors[int(index)]; }
+    bool isExplicit(ColorIndex index) const { return m_explicit[int(index)]; }
+    void setColor(ColorIndex index, const QColor &color, bool isExplicit = true);
+    void resetColor(ColorIndex index);
+
+    void updateParent(PalettePrivate *parent);
+
+    // Palettes are kept in linked lists: there is one for every item on the screen.
+    void linkTo(PalettePrivate **list);
+
+    // A handler may destroy or move palettes, so this goes through a copy of the list.
+    template <typename Function>
+    static void forEach(PalettePrivate *list, Function function)
+    {
+        QVector<QPointer<Palette>> palettes;
+        for (PalettePrivate *palette = list; palette; palette = palette->m_next)
+            palettes.append(palette->q_ptr);
+        // New palettes are put in front: go backwards to reach the oldest first.
+        for (int i = palettes.count() - 1; i >= 0; --i) {
+            if (palettes.at(i))
+                function(get(palettes.at(i)));
+        }
     }
 
-    PalettePrivate();
-    ~PalettePrivate();
-
-    void setColorScheme(Theme::ColorScheme scheme, bool isExplicit);
-    void updateColors();
-    QColor derivativeColor(ColorIndex index) const;
-    void setColor(ColorIndex index, const QColor &color, bool isExplicit);
-    void resetColor(ColorIndex index);
-    void updateParent(PalettePrivate* parent);
-
-    Theme::ColorScheme m_colorScheme;
-    QColor m_primaryColor;
-    QColor m_secondaryColor;
-    QColor m_highlightColor;
-    QColor m_secondaryHighlightColor;
-    QColor m_highlightBackgroundColor;
-    QColor m_highlightDimmerColor;
-    QColor m_overlayBackgroundColor;
-    QColor m_backgroundGlowColor;
-    QColor m_errorColor;
-    QColor m_wallpaperOverlayColor;
-    QColor m_coverOverlayColor;
-    bool m_explicitColorScheme;
-    QSet<PalettePrivate*> m_children;
-    Palette *q_ptr;
-
 private:
-    using ColorChangedSignal = void (Palette::*)();
-    void resetDerivativeColors();
-    void emitColorChanged(ColorIndex index);
-    QColor& colorFromIndex(ColorIndex index);
+    Theme::ColorScheme parentColorScheme() const;
+    const QColor &parentColor(ColorIndex index) const;
+    void applyColorScheme(Theme::ColorScheme scheme);
+    void updateColors();
+    void unlink();
 
-    std::array<bool, static_cast<std::size_t>(ColorIndex::ColorCount)> m_explicitColors;
-
-    PalettePrivate* m_parent;
-    ThemeColors* m_themeColors;
+    Palette *q_ptr;
+    ThemeColors *m_themeColors;
+    PalettePrivate *m_parent = nullptr;
+    PalettePrivate *m_children = nullptr;
+    PalettePrivate *m_next = nullptr;
+    PalettePrivate **m_previous = nullptr;
+    QColor m_colors[int(ColorIndex::ColorCount)];
+    bool m_explicit[int(ColorIndex::ColorCount)] = {};
+    bool m_explicitColorScheme = false;
+    Theme::ColorScheme m_colorScheme = Theme::LightOnDark;
 };
 
 } // namespace Silica

@@ -15,6 +15,7 @@ class ThemeTransaction : public QObject
 
 public:
     explicit ThemeTransaction(QObject *parent = nullptr);
+    ~ThemeTransaction();
 
     bool deferAmbience() const;
     void setDeferAmbience(bool defer);

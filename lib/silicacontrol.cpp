@@ -24,10 +24,11 @@ void ControlPrivate::highlightedChanged()
 
 void ControlPrivate::propagateHighlight()
 {
-    for (AbstractItemPrivate* child : children) {
-        if (!child->m_explicitHighlighted) {
+    // Handlers may add or remove children.
+    for (int i = 0; i < children.count(); ++i) {
+        AbstractItemPrivate *child = children.at(i);
+        if (!child->m_explicitHighlighted)
             child->setHighlighted(isHighlighted(), false);
-        }
     }
 }
 

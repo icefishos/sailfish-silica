@@ -2,14 +2,14 @@
 #define SILICA_IMAGEPROVIDER_P_H
 
 #include "silicaimageprovider.h"
-#include <QHash>
 
 namespace Silica {
 
 class ImageProviderPrivate {
 public:
+    explicit ImageProviderPrivate(ThemeIconResolver::InitFlags flags) : iconResolver(flags) {}
+
     ThemeIconResolver iconResolver;
-    QHash<QString, QImage> cache;
 };
 
 } // namespace Silica

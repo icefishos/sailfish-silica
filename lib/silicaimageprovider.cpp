@@ -2,144 +2,170 @@
 
 #include "silicaimageprovider.h"
 #include "silicaimageprovider_p.h"
+#include "logging.h"
 #include "silicatheme.h"
 #include "silicathemeiconresolver.h"
 
+#include <QAtomicInteger>
 #include <QImageReader>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QQuickTextureFactory>
-#include <QUrlQuery>
+#include <QQuickWindow>
+#include <QSGTexture>
 
 using namespace Silica;
 
 namespace {
-static bool parseMonochromeId(const QString &id)
+
+// The theme's primary colour, for the render thread
+QAtomicInteger<QRgb> themeColor;
+
+// Uses the image as a mask: its alpha, or how bright it is without one.
+QImage tinted(const QImage &source, QRgb color)
 {
-    // Heuristic: monochrome icons in Silica often use prefix "icon-m-"
-    return id.startsWith(QLatin1String("icon-m-"))
-        || id.contains(QLatin1String("/icons-monochrome/"));
+    const bool alpha = source.hasAlphaChannel();
+    const QImage image = source.convertToFormat(alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    QImage result(image.size(), QImage::Format_ARGB32_Premultiplied);
+
+    QRgb table[256];
+    for (int i = 0; i < 256; ++i)
+        table[i] = qRgba(qRed(color) * i / 255, qGreen(color) * i / 255, qBlue(color) * i / 255, i);
+
+    for (int y = 0; y < image.height(); ++y) {
+        const auto *from = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        auto *to = reinterpret_cast<QRgb *>(result.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+            to[x] = table[alpha ? qAlpha(from[x]) : qGray(from[x])];
+    }
+    return result;
 }
 
-static QImage colorizeMonochrome(QImage img, const QColor &color)
+// Follows the theme's primary colour without loading the image again.
+class ThemedTexture : public QSGTexture
 {
-    if (img.format() != QImage::Format_ARGB32_Premultiplied) {
-        img = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+public:
+    explicit ThemedTexture(const QImage &image) : m_image(image) {}
+    ~ThemedTexture() override
+    {
+        if (m_id && QOpenGLContext::currentContext())
+            QOpenGLContext::currentContext()->functions()->glDeleteTextures(1, &m_id);
     }
 
-    const uchar hr = color.red();
-    const uchar hg = color.green();
-    const uchar hb = color.blue();
-    const uchar ha = color.alpha();
-
-    // Create lookup table
-    // The algorithm uses the source pixel's alpha as an index into this table
-    QRgb lookupTable[256];
-    for (int i = 0; i < 256; ++i) {
-        // Calculate colorized value based on alpha index
-        const uchar r = (uchar)((hr * i) / 255);
-        const uchar g = (uchar)((hg * i) / 255);
-        const uchar b = (uchar)((hb * i) / 255);
-        const uchar a = (uchar)((ha * i) / 255);
-        lookupTable[i] = qRgba(r, g, b, a);
+    int textureId() const override
+    {
+        if (!m_id)
+            QOpenGLContext::currentContext()->functions()->glGenTextures(1, &m_id);
+        return m_id;
     }
+    QSize textureSize() const override { return m_image.size(); }
+    bool hasAlphaChannel() const override { return true; }
+    bool hasMipmaps() const override { return false; }
 
-    for (int y = 0; y < img.height(); ++y) {
-        QRgb *scan = reinterpret_cast<QRgb *>(img.scanLine(y));
-        for (int x = 0; x < img.width(); ++x) {
-            const QRgb pixel = scan[x];
-            const uchar sa = qAlpha(pixel);
-
-            // If source alpha is 0, result should be transparent
-            if (sa == 0) {
-                scan[x] = qRgba(0, 0, 0, 0);
-                continue;
-            }
-
-            // Use the source alpha as an index into the lookup table
-            scan[x] = lookupTable[sa];
+    void bind() override
+    {
+        QOpenGLFunctions *functions = QOpenGLContext::currentContext()->functions();
+        functions->glBindTexture(GL_TEXTURE_2D, textureId());
+        const QRgb color = themeColor.loadRelaxed();
+        const bool first = !m_uploaded;
+        if (first || m_color != color) {
+            const QImage image = tinted(m_image, color).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+            functions->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.width(), image.height(), 0,
+                                    GL_RGBA, GL_UNSIGNED_BYTE, image.constBits());
+            m_color = color;
+            m_uploaded = true;
         }
+        updateBindOptions(first);
     }
-    return img;
-}
+
+private:
+    const QImage m_image;
+    mutable GLuint m_id = 0;
+    QRgb m_color = 0;
+    bool m_uploaded = false;
+};
+
+class ThemedTextureFactory : public QQuickTextureFactory
+{
+public:
+    explicit ThemedTextureFactory(const QImage &image) : m_image(image) {}
+
+    QSGTexture *createTexture(QQuickWindow *window) const override
+    {
+        if (!QOpenGLContext::currentContext())
+            return window->createTextureFromImage(image());
+        QObject::connect(Theme::instance(), &Theme::primaryColorChanged, window, &QQuickWindow::update,
+                         Qt::UniqueConnection);
+        return new ThemedTexture(m_image);
+    }
+    QSize textureSize() const override { return m_image.size(); }
+    int textureByteCount() const override { return m_image.width() * m_image.height() * 4; }
+    QImage image() const override { return tinted(m_image, themeColor.loadRelaxed()); }
+
+private:
+    const QImage m_image;
+};
+
 }
 
 #ifdef UNIT_TEST
 QImage Silica::ImageProvider::colorize(QImage &image, QColor color)
 {
-    return colorizeMonochrome(image, color);
+    return tinted(image, color.rgb());
 }
 #endif
 
 ImageProvider::ImageProvider(InitFlags initFlags)
     : QQuickImageProvider(QQuickImageProvider::Texture)
-    , d_ptr(new Silica::ImageProviderPrivate)
+    , d_ptr(new ImageProviderPrivate(initFlags & LoadDefaultTheme
+            ? ThemeIconResolver::LoadDefaultTheme : ThemeIconResolver::NoContent))
 {
-    Q_UNUSED(initFlags)
+    Theme *theme = Theme::instance();
+    themeColor = theme->primaryColor().rgb();
+    QObject::connect(theme, &Theme::primaryColorChanged, theme, [theme] {
+        themeColor = theme->primaryColor().rgb();
+    });
 }
 
-ImageProvider::~ImageProvider() = default;
+ImageProvider::~ImageProvider()
+{
+    delete d_ptr;
+}
 
 void ImageProvider::addIconRoot(const QString &path)
 {
     d_ptr->iconResolver.addIconRoot(path);
 }
 
+// The id is a name, optionally followed by "?" and a colour, and then by "&grayscale_only"
+// if icons that have colours should keep them.
 QQuickTextureFactory *ImageProvider::requestTexture(const QString &id, QSize *size, const QSize &requestedSize)
 {
-    // Parse parameters like "id?color=#RRGGBB"
-    QString iconId = id;
-    QColor overrideColor;
-    int queryPos = id.indexOf('?');
-    if (queryPos > 0) {
-        const QString base = id.left(queryPos);
-        const QUrl url(QString::fromLatin1("image://theme/") + id);
-        QUrlQuery q(url);
-        const QString colorStr = q.queryItemValue(QStringLiteral("color"));
-        if (!colorStr.isEmpty()) {
-            overrideColor = QColor(colorStr);
-        }
-        iconId = base;
-    }
+    const int query = id.indexOf(QLatin1Char('?'));
+    const QColor color = query >= 0 ? QColor(id.mid(query + 1).section(QLatin1Char('&'), 0, 0)) : QColor();
+    const bool grayscaleOnly = id.endsWith(QLatin1String("&grayscale_only"));
 
-    const QString cacheKey = iconId + QLatin1Char('|')
-                           + QString::number(requestedSize.width())
-                           + QLatin1Char('x')
-                           + QString::number(requestedSize.height())
-                           + QLatin1Char('|')
-                           + (overrideColor.isValid() ? overrideColor.name() : QString());
-
-    if (d_ptr->cache.contains(cacheKey)) {
-        const QImage &img = d_ptr->cache[cacheKey];
-        if (size) *size = img.size();
-        return QQuickTextureFactory::textureFactoryForImage(img);
-    }
-
-    const IconInfo info = d_ptr->iconResolver.resolveIcon(iconId, Theme::instance()->colorScheme());
-
-    if (info.filePath().isEmpty()) {
-        // Return nullptr for unknown icons
-        if (size) *size = QSize();
+    const IconInfo icon = d_ptr->iconResolver.resolveIcon(id.left(query));
+    const bool monochrome = icon.iconType() == IconInfo::MonochromeIcon;
+    if (icon.filePath().isEmpty()) {
+        qCWarning(lcSilicaCoreLog) << "Image file path failed to resolve for" << id;
         return nullptr;
     }
 
-    QImageReader reader(info.filePath());
-    QImage img = reader.read();
-    if (img.isNull()) {
-        // Return nullptr for unreadable images
-        if (size) *size = QSize();
+    QImageReader reader(icon.filePath());
+    if (requestedSize.width() > 0 && requestedSize.height() > 0)
+        reader.setScaledSize(requestedSize);
+    const QImage image = reader.read();
+    if (image.isNull()) {
+        qCWarning(lcSilicaCoreLog) << "Failed to load" << reader.fileName() << reader.errorString();
         return nullptr;
     }
+    if (size)
+        *size = image.size();
 
-    const bool monochrome = (info.iconType() == IconInfo::MonochromeIcon) || parseMonochromeId(iconId);
-    if (monochrome) {
-        QColor color = overrideColor.isValid() ? overrideColor : Theme::instance()->primaryColor();
-        img = colorizeMonochrome(img, color);
-    }
-
-    if (requestedSize.isValid()) {
-        img = img.scaled(requestedSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    }
-
-    d_ptr->cache.insert(cacheKey, img);
-    if (size) *size = img.size();
-    return QQuickTextureFactory::textureFactoryForImage(img);
+    if (color.isValid() && (monochrome || !grayscaleOnly))
+        return QQuickTextureFactory::textureFactoryForImage(tinted(image, color.rgb()));
+    if (monochrome && !color.isValid())
+        return new ThemedTextureFactory(image);
+    return QQuickTextureFactory::textureFactoryForImage(image);
 }

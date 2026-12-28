@@ -5,13 +5,13 @@
 #include <silicatheme.h>
 #include <silicatheme_p.h>
 #include <mdconfgroup.h>
-#include <QSet>
 
 namespace Silica {
 
 class PalettePrivate;
 class ThemePrivate;
 
+// The theme's own colours. A change is held back until the theme applies it with update().
 class ThemeColors : public MDConfGroup {
     Q_OBJECT
     Q_PROPERTY(QString primary WRITE setPrimary)
@@ -26,37 +26,43 @@ class ThemeColors : public MDConfGroup {
 
 public:
     explicit ThemeColors(ThemePrivate *theme);
+    ~ThemeColors();
     using MDConfGroup::resolveMetaObject;
 
-    QColor color(ColorIndex index) const;
+    const QColor &color(ColorIndex index) const { return m_entries[int(index)].color; }
+    // Set by the application; the configuration no longer changes this colour.
     void setColor(ColorIndex index, const QColor &color);
+    void update();
 
-    QColor computeDefaultColor(ColorIndex index) const;
-    static QColor getColorForScheme(ColorIndex index, Theme::ColorScheme scheme, const QColor &highlight);
+    static QColor colorForScheme(ColorIndex index, Theme::ColorScheme scheme, const QColor &highlight);
 
-private:
-    void refreshPalettes();
-    QColor getBaseHighlightColor() const;
+    void setPrimary(const QString &value) { configure(ColorIndex::Primary, value); }
+    void setSecondary(const QString &value) { configure(ColorIndex::Secondary, value); }
+    void setHighlight(const QString &value) { configure(ColorIndex::Highlight, value); }
+    void setSecondaryHighlight(const QString &value) { configure(ColorIndex::SecondaryHighlight, value); }
+    void setHighlightBackground(const QString &value) { configure(ColorIndex::HighlightBackground, value); }
+    void setHighlightDimmer(const QString &value) { configure(ColorIndex::HighlightDimmer, value); }
+    void setOverlayBackground(const QString &value) { configure(ColorIndex::OverlayBackground, value); }
+    void setBackgroundGlow(const QString &value) { configure(ColorIndex::BackgroundGlow, value); }
+    void setError(const QString &value) { configure(ColorIndex::Error, value); }
 
-public:
-    void setPrimary(const QString &value) { setColor(ColorIndex::Primary, QColor(value)); }
-    void setSecondary(const QString &value) { setColor(ColorIndex::Secondary, QColor(value)); }
-    void setHighlight(const QString &value) { setColor(ColorIndex::Highlight, QColor(value)); }
-    void setSecondaryHighlight(const QString &value) { setColor(ColorIndex::SecondaryHighlight, QColor(value)); }
-    void setHighlightBackground(const QString &value) { setColor(ColorIndex::HighlightBackground, QColor(value)); }
-    void setHighlightDimmer(const QString &value) { setColor(ColorIndex::HighlightDimmer, QColor(value)); }
-    void setOverlayBackground(const QString &value) { setColor(ColorIndex::OverlayBackground, QColor(value)); }
-    void setBackgroundGlow(const QString &value) { setColor(ColorIndex::BackgroundGlow, QColor(value)); }
-    void setError(const QString &value) { setColor(ColorIndex::Error, QColor(value)); }
-
-    void addPalette(PalettePrivate* palette);
-    void removePalette(PalettePrivate* palette);
-    const QSet<PalettePrivate*>& palettes() const { return m_palettes; }
+    // Palettes without a parent.
+    void addPalette(PalettePrivate *palette);
 
 private:
+    enum Source { Default, Configuration, Application };
+    struct Entry {
+        QColor color;       // in use
+        QColor pending;     // to be applied by update()
+        Source source = Default;
+    };
+
+    QColor defaultColor(ColorIndex index) const;
+    void configure(ColorIndex index, const QString &value);
+
     ThemePrivate *m_theme;
-    QSet<PalettePrivate*> m_palettes;
-    QMap<ColorIndex, QColor> m_runtimeColors; // Runtime color overrides
+    PalettePrivate *m_palettes = nullptr;
+    Entry m_entries[int(ColorIndex::ColorCount)];
 };
 
 } // namespace Silica

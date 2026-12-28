@@ -31,6 +31,7 @@ AbstractItemPrivate::~AbstractItemPrivate()
 
 void AbstractItemPrivate::setHighlighted(bool value, bool isExplicit)
 {
+    m_explicitHighlighted = isExplicit;
     if (m_highlighted != value) {
         m_highlighted = value;
         highlightedChanged();
@@ -39,11 +40,7 @@ void AbstractItemPrivate::setHighlighted(bool value, bool isExplicit)
 
 void AbstractItemPrivate::resetHighlighted()
 {
-    if (m_control) {
-        setHighlighted(m_control->isHighlighted(), false);
-    } else {
-        setHighlighted(false, false);
-    }
+    setHighlighted(m_control && m_control->isHighlighted(), false);
 }
 
 ControlPrivate* AbstractItemPrivate::findNearestControlAncestor(QQuickItem* item) const
@@ -66,13 +63,15 @@ void AbstractItemPrivate::updateControl(QQuickItem *item)
     ControlPrivate* control = findNearestControlAncestor(item);
 
     if (m_control != control) {
+        if (m_control)
+            m_control->children.removeAll(this);
         m_control = control;
 
         if (m_control) {
             m_control->children.append(this);
 
             if (!m_explicitHighlighted) {
-                setHighlighted(m_control->isHighlighted());
+                setHighlighted(m_control->isHighlighted(), false);
             }
 
             PalettePrivate::get(&m_palette)->updateParent(PalettePrivate::get(&m_control->m_palette));
@@ -102,7 +101,7 @@ Item::Item(QQuickItem *parent)
     , d_ptr(new ItemPrivate(this))
 {
     if (parent) {
-        d_ptr->updateControl(parent);
+        d_ptr->updateControl(this);
     }
 }
 
@@ -113,7 +112,7 @@ Item::Item(ItemPrivate &dd, QQuickItem *parent)
     d_ptr->q_ptr = this;
 
     if (parent) {
-        d_ptr->updateControl(parent);
+        d_ptr->updateControl(this);
     }
 }
 
@@ -138,7 +137,7 @@ void Item::setHighlighted(bool highlighted)
 
 void Item::resetHighlighted()
 {
-    setHighlighted(false);
+    d_ptr->resetHighlighted();
 }
 
 void Item::itemChange(ItemChange change, const ItemChangeData &value)

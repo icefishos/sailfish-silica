@@ -15,7 +15,7 @@ public:
     AbstractItemPrivate();
     virtual ~AbstractItemPrivate();
 
-    bool isHighlighted() const { return m_highlighted || m_explicitHighlighted; }
+    bool isHighlighted() const { return m_highlighted; }
     void setHighlighted(bool value, bool isExplicit = true);
     void resetHighlighted();
 

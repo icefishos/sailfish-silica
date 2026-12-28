@@ -1,4 +1,5 @@
 #include "silicatheme.h"
+#include "linkparser.h"
 #include "silicatheme_p.h"
 #include "silicascreen.h"
 #include "silicathemeiconresolver.h"
@@ -6,18 +7,58 @@
 
 #include <QDir>
 #include <QFont>
+#include <QGuiApplication>
 #include <QPair>
 #include <QRegularExpression>
+#include <QStyleHints>
+#include <QTimerEvent>
 #include <QtMath>
 
-Q_GLOBAL_STATIC(Silica::Theme, themeInstance)
-Q_GLOBAL_STATIC(Silica::ThemePrivate, themePrivateInstance)
+#include <colorlookup.h>
 
 namespace Silica {
 
 ThemePrivate *ThemePrivate::instance()
 {
-    return themePrivateInstance();
+    // Never deleted: palettes may still use it while the application shuts down.
+    static ThemePrivate *instance = new ThemePrivate;
+    return instance;
+}
+
+ThemeSettings::ThemeSettings(ThemePrivate *theme)
+    : MDConfGroup("/desktop/jolla/theme", nullptr, BindProperties)
+    , m_theme(theme)
+{
+}
+
+void ThemeSettings::setColorScheme(int scheme)
+{
+    m_theme->setConfiguredColorScheme(scheme);
+}
+
+ThemeBackground::ThemeBackground(ThemePrivate *theme)
+    : MDConfGroup("/desktop/jolla/background/portrait", nullptr, BindProperties)
+    , m_theme(theme)
+{
+    m_pending.appPicture = QUrl::fromLocalFile("/usr/share/themes/sailfish-default/silica/images/wallpaper.jpg");
+    m_pending.pattern = QUrl("image://theme/graphic-shader-texture");
+    m_pending.material = "glass";
+    m_values = m_pending;
+}
+
+void ThemeBackground::update()
+{
+    const auto apply = [this](auto Values::*member, void (ThemePrivate::*changed)()) {
+        if (m_values.*member != m_pending.*member) {
+            m_values.*member = m_pending.*member;
+            emit (m_theme->*changed)();
+        }
+    };
+    apply(&Values::appPicture, &ThemePrivate::backgroundImageChanged);
+    apply(&Values::homePicture, &ThemePrivate::homeBackgroundImageChanged);
+    apply(&Values::pattern, &ThemePrivate::patternImageChanged);
+    apply(&Values::material, &ThemePrivate::backgroundMaterialChanged);
+    apply(&Values::filter, &ThemePrivate::wallpaperFilterChanged);
 }
 
 ThemePrivate::ThemePrivate()
@@ -25,20 +66,10 @@ ThemePrivate::ThemePrivate()
     , m_pixelRatio(-1.0)
     , m_fontFamilyHeading("Sail Sans Pro Light")
     , m_fontFamily("Sail Sans Pro Light")
-    // Default theme colors for LightOnDark scheme
-    , m_highlightColor(0, 191, 255)  // Light blue default highlight
-    , m_highlightBackgroundColor(0, 191, 255, 77)  // Semi-transparent highlight
-    , m_highlightDimmerColor(0, 191, 255, 127)  // Dimmer highlight
-    , m_primaryColor(255, 255, 255)  // White text
-    , m_secondaryColor(186, 186, 186)  // Light gray secondary text
-    , m_overlayBackgroundColor(0, 0, 0, 204)  // Semi-transparent black overlay
-    , m_secondaryHighlightColor(0, 153, 204)  // Darker highlight variant
-    , m_backgroundGlowColor(0, 191, 255, 102)  // Glow effect color
-    , m_errorColor(255, 85, 85)  // Red error color
-    , m_wallpaperOverlayColor(0, 0, 0, 153)  // Wallpaper overlay
-    , m_coverOverlayColor(0, 0, 0, 127)  // Cover overlay
     // GConf items
-    , m_settings("/desktop/jolla/theme")
+    , m_pendingColorScheme(Theme::LightOnDark)
+    , m_settings(this)
+    , m_background(this)
     , m_gcFontSizeCategory("/desktop/jolla/theme/font/sizeCategory")
     , m_gcFontSizeMultiplier("/desktop/jolla/theme/font/sizeMultiplier")
     , m_gcFontSizeThreshold("/desktop/jolla/theme/font/sizeThreshold")
@@ -91,10 +122,9 @@ ThemePrivate::ThemePrivate()
     , m_horizontalPageMargin(24)  // Same as paddingLarge
     // Animation and physics
     , m_flickDeceleration(1500)
-    , m_maximumFlickVelocity(5000)
+    , m_maximumFlickVelocity(7500)
     , m_pageStackIndicatorWidth(37)
     , m_highlightBackgroundOpacity(0.3)
-    , m_startDragDistance(20)  // Keeping existing value
     , m_minimumPressHighlightTime(64)
     // Opacity values
     , m_opacityFaint(0.2)
@@ -114,7 +144,10 @@ ThemePrivate::ThemePrivate()
     QObject::connect(&m_gcFontSizeThreshold, &MGConfItem::valueChanged,
                     this, &ThemePrivate::updateFontSizes);
 
-    m_themeColors.data()->resolveMetaObject();
+    m_settings.resolveMetaObject();
+    m_themeColors->resolveMetaObject();
+    m_background.resolveMetaObject();
+    applyUpdate();
 
     // Load auto-scale configuration
     MGConfItem autoScaleConfiguration("/desktop/sailfish/silica/auto_scale_values");
@@ -150,65 +183,154 @@ ThemePrivate::ThemePrivate()
 }
 
 
-QVariant ThemePrivate::themeParamValue(const QVariant &defaultValue, const QString &param) const
+void ThemePrivate::setConfiguredColorScheme(int scheme)
 {
-    QVariant value = m_settings.property(param.toLatin1().constData());
-    if (!value.isValid()) {
-        return defaultValue;
+    if (m_explicitColorScheme)
+        return;
+    if (scheme != Theme::LightOnDark && scheme != Theme::DarkOnLight) {
+        qWarning() << "Invalid color scheme defined:" << scheme;
+        scheme = Theme::LightOnDark;
     }
+    if (m_pendingColorScheme != scheme) {
+        m_pendingColorScheme = Theme::ColorScheme(scheme);
+        scheduleUpdate();
+    }
+}
+
+void ThemePrivate::setColorScheme(Theme::ColorScheme scheme)
+{
+    m_explicitColorScheme = true;
+    m_themeColors->setColor(ColorIndex::Primary, ThemeColors::colorForScheme(ColorIndex::Primary, scheme, QColor()));
+    m_themeColors->setColor(ColorIndex::Secondary, ThemeColors::colorForScheme(ColorIndex::Secondary, scheme, QColor()));
+
+    // The scheme itself does not wait for the colours.
+    if (m_colorScheme != scheme) {
+        m_colorScheme = m_pendingColorScheme = scheme;
+        emit colorSchemeChanged();
+        scheduleUpdate();
+    }
+}
+
+void ThemePrivate::scheduleUpdate()
+{
+    if (m_updatePending)
+        return;
+    m_updatePending = true;
+    emit ambienceAboutToChange();
+    if (m_updatePending && m_deferCount == 0)
+        m_updateTimer.start(1, this);
+}
+
+void ThemePrivate::deferUpdates()
+{
+    ++m_deferCount;
+    m_updateTimer.stop();
+}
+
+void ThemePrivate::releaseUpdates()
+{
+    if (--m_deferCount == 0 && m_updatePending)
+        applyUpdate();
+}
+
+void ThemePrivate::timerEvent(QTimerEvent *event)
+{
+    if (event->timerId() == m_updateTimer.timerId())
+        applyUpdate();
+}
+
+void ThemePrivate::applyUpdate()
+{
+    m_updateTimer.stop();
+    m_updatePending = false;
+    if (m_colorScheme != m_pendingColorScheme) {
+        m_colorScheme = m_pendingColorScheme;
+        emit colorSchemeChanged();
+    }
+    m_themeColors->update();
+    m_background.update();
+}
+
+static QVariant themeConfiguration(const QString &name)
+{
+    return MGConfItem(QStringLiteral("/desktop/sailfish/silica/") + name).value();
+}
+
+template <typename T>
+static bool readThemeParam(const QString &name, T *result)
+{
+    const QVariant value = themeConfiguration(name);
+    if (!value.isValid())
+        return false;
+    if (!value.canConvert<T>()) {
+        qWarning() << "Invalid theme parameter defined:" << name;
+        return false;
+    }
+    *result = value.value<T>();
+    return true;
+}
+
+static int even(qreal value)
+{
+    return 2 * qRound(value * 0.5);
+}
+
+// Defaults follow the pixel ratio, configured values only if the configuration asks for it.
+template <typename T>
+T ThemePrivate::scaledParam(T defaultValue, const QString &name) const
+{
+    T value = defaultValue;
+    const bool configured = readThemeParam(name, &value);
+    if (m_pixelRatio == 1.0 || (configured && value > 0 && !m_autoScaleThemeConfValue))
+        return value;
+    return even((value > 0 ? value : defaultValue) * m_pixelRatio);
+}
+
+QString ThemePrivate::themeParam(const QString &defaultValue, const QString &name) const
+{
+    QString value = defaultValue;
+    readThemeParam(name, &value);
     return value;
 }
 
-static int percentOf(int value, int percent)
+int ThemePrivate::themeParam(int defaultValue, const QString &name) const
 {
-    return qRound(value * percent / 100.0);
+    return scaledParam(defaultValue, name);
 }
 
-// Static helper function for ensuring even pixel values
-static int even(qreal value)
+qreal ThemePrivate::themeParam(qreal defaultValue, const QString &name) const
 {
-    return 2 * qFloor(value/2.0);
-}
-
-QSize ThemePrivate::scaleSize(const QSize &size) const
-{
-    return QSize(even(size.width() * m_pixelRatio),
-                 even(size.height() * m_pixelRatio));
+    return scaledParam(defaultValue, name);
 }
 
 void ThemePrivate::loadThemeParameters()
 {
-    // Load font families
-    m_fontFamily = themeParamValue(m_fontFamily, QStringLiteral("font_family")).toString();
-    m_fontFamilyHeading = themeParamValue(m_fontFamilyHeading, QStringLiteral("font_family_heading")).toString();
+    m_fontFamily = themeParam(m_fontFamily, "font_family");
+    m_fontFamilyHeading = themeParam(m_fontFamilyHeading, "font_family_heading");
 
-    // Load base font sizes
-    m_fontSizeTinyBase = themeParamValue(m_fontSizeTinyBase, QStringLiteral("font_size_tiny")).toInt();
-    m_fontSizeExtraSmallBase = themeParamValue(m_fontSizeExtraSmallBase, QStringLiteral("font_size_extra_small")).toInt();
-    m_fontSizeSmallBase = themeParamValue(m_fontSizeSmallBase, QStringLiteral("font_size_small")).toInt();
-    m_fontSizeMediumBase = themeParamValue(m_fontSizeMediumBase, QStringLiteral("font_size_medium")).toInt();
-    m_fontSizeLargeBase = themeParamValue(m_fontSizeLargeBase, QStringLiteral("font_size_large")).toInt();
-    m_fontSizeExtraLargeBase = themeParamValue(m_fontSizeExtraLargeBase, QStringLiteral("font_size_extra_large")).toInt();
-    m_fontSizeHugeBase = themeParamValue(m_fontSizeHugeBase, QStringLiteral("font_size_huge")).toInt();
+    m_fontSizeTinyBase = themeParam(m_fontSizeTinyBase, "font_size_tiny");
+    m_fontSizeExtraSmallBase = themeParam(m_fontSizeExtraSmallBase, "font_size_extra_small");
+    m_fontSizeSmallBase = themeParam(m_fontSizeSmallBase, "font_size_small");
+    m_fontSizeMediumBase = themeParam(m_fontSizeMediumBase, "font_size_medium");
+    m_fontSizeLargeBase = themeParam(m_fontSizeLargeBase, "font_size_large");
+    m_fontSizeExtraLargeBase = themeParam(m_fontSizeExtraLargeBase, "font_size_extra_large");
+    m_fontSizeHugeBase = themeParam(m_fontSizeHugeBase, "font_size_huge");
 
-    // Load item sizes
-    m_itemSizeExtraSmall = themeParamValue(m_itemSizeExtraSmall, QStringLiteral("item_size_extra_small")).toReal();
-    m_itemSizeSmall = themeParamValue(m_itemSizeSmall, QStringLiteral("item_size_small")).toReal();
-    m_itemSizeMedium = themeParamValue(m_itemSizeMedium, QStringLiteral("item_size_medium")).toReal();
-    m_itemSizeLarge = themeParamValue(m_itemSizeLarge, QStringLiteral("item_size_large")).toReal();
-    m_itemSizeExtraLarge = themeParamValue(m_itemSizeExtraLarge, QStringLiteral("item_size_extra_large")).toReal();
-    m_itemSizeHuge = themeParamValue(m_itemSizeHuge, QStringLiteral("item_size_huge")).toReal();
+    m_itemSizeExtraSmall = themeParam(m_itemSizeExtraSmall, "item_size_extra_small");
+    m_itemSizeSmall = themeParam(m_itemSizeSmall, "item_size_small");
+    m_itemSizeMedium = themeParam(m_itemSizeMedium, "item_size_medium");
+    m_itemSizeLarge = themeParam(m_itemSizeLarge, "item_size_large");
+    m_itemSizeExtraLarge = themeParam(m_itemSizeExtraLarge, "item_size_extra_large");
+    m_itemSizeHuge = themeParam(m_itemSizeHuge, "item_size_huge");
 
-    // Load icon sizes
-    m_iconSizeExtraSmall = themeParamValue(m_iconSizeExtraSmall, QStringLiteral("icon_size_extra_small")).toReal();
-    m_iconSizeSmall = themeParamValue(m_iconSizeSmall, QStringLiteral("icon_size_small")).toReal();
-    m_iconSizeSmallPlus = themeParamValue(m_iconSizeSmallPlus, QStringLiteral("icon_size_small_plus")).toReal();
-    m_iconSizeMedium = themeParamValue(m_iconSizeMedium, QStringLiteral("icon_size_medium")).toReal();
-    m_iconSizeLarge = themeParamValue(m_iconSizeLarge, QStringLiteral("icon_size_large")).toReal();
-    m_iconSizeExtraLarge = themeParamValue(m_iconSizeExtraLarge, QStringLiteral("icon_size_extra_large")).toReal();
+    m_iconSizeExtraSmall = themeParam(m_iconSizeExtraSmall, "icon_size_extra_small");
+    m_iconSizeSmall = themeParam(m_iconSizeSmall, "icon_size_small");
+    m_iconSizeSmallPlus = themeParam(m_iconSizeSmallPlus, "icon_size_small_plus");
+    m_iconSizeMedium = themeParam(m_iconSizeMedium, "icon_size_medium");
+    m_iconSizeLarge = themeParam(m_iconSizeLarge, "icon_size_large");
+    m_iconSizeExtraLarge = themeParam(m_iconSizeExtraLarge, "icon_size_extra_large");
 
-    // Special handling for launcher icon
-    int iconSizeLauncher = themeParamValue(0, QStringLiteral("icon_size_launcher")).toInt();
+    const int iconSizeLauncher = themeParam(0, "icon_size_launcher");
     if (iconSizeLauncher > 0) {
         m_iconSizeLauncher = iconSizeLauncher;
     } else {
@@ -221,31 +343,74 @@ void ThemePrivate::loadThemeParameters()
         }
     }
 
-    // Load padding values
-    m_paddingSmall = themeParamValue(m_paddingSmall, "padding_small").toReal();
+    m_paddingSmall = themeParam(m_paddingSmall, "padding_small");
     m_paddingMedium = 2 * m_paddingSmall;
     m_paddingLarge = 4 * m_paddingSmall;
+    m_lineWidth = themeParam(m_lineWidth, "line_width");
 
-    // Load line width
-    m_lineWidth = themeParamValue(m_lineWidth, "line_width").toReal();
+    const bool largeScreen = Screen::instance()->sizeCategory() > Screen::Medium;
+    const int screenWidth = Screen::instance()->width();
 
-    // Calculate page margins based on screen size
-    int horizontalPageMargin = themeParamValue(0, "horizontal_page_margin").toInt();
-    if (horizontalPageMargin == 0) {
-        // No conf value was set for horizontal page margin
-        if (Screen::instance()->sizeCategory() <= Screen::Medium) {
-            m_horizontalPageMargin = even(m_horizontalPageMargin * Screen::instance()->widthRatio());
-        } else {
-            m_horizontalPageMargin = 2 * m_paddingLarge;
-        }
-    } else {
+    const int horizontalPageMargin = themeParam(0, "horizontal_page_margin");
+    if (horizontalPageMargin != 0)
         m_horizontalPageMargin = horizontalPageMargin;
+    else if (largeScreen)
+        m_horizontalPageMargin = 2 * m_paddingLarge;
+    else
+        m_horizontalPageMargin = even(m_horizontalPageMargin * Screen::instance()->widthRatio());
+
+    // On a small screen two or three buttons fill the width between the margins.
+    if (largeScreen) {
+        m_buttonWidthSmall = themeParam(m_buttonWidthSmall, "button_width_small");
+        m_buttonWidthExtraSmall = themeParam(m_buttonWidthExtraSmall, "button_width_extra_small");
+    } else {
+        m_buttonWidthSmall = themeParam(0, "button_width_small");
+        if (m_buttonWidthSmall == 0)
+            m_buttonWidthSmall = qFloor((screenWidth - 2 * m_horizontalPageMargin - m_paddingLarge) / 2);
+        m_buttonWidthExtraSmall = themeParam(0, "button_width_extra_small");
+        if (m_buttonWidthExtraSmall == 0)
+            m_buttonWidthExtraSmall = qFloor((screenWidth - 2 * m_horizontalPageMargin - 2 * m_paddingLarge) / 3);
     }
 
-    // Load animation parameters
-    m_pageStackIndicatorWidth = themeParamValue(m_pageStackIndicatorWidth, "page_stack_indicator_width").toFloat();
-    m_flickDeceleration = themeParamValue(m_flickDeceleration, "flick_deceleration").toReal();
-    m_maximumFlickVelocity = themeParamValue(m_maximumFlickVelocity, "maximum_flickVelocity").toReal();
+    loadCoverSizes();
+
+    m_buttonWidthMedium = themeParam(m_buttonWidthMedium, "button_width_medium");
+    m_buttonWidthLarge = themeParam(m_buttonWidthLarge, "button_width_large");
+    if (!largeScreen) {
+        m_buttonWidthMedium = qMax(m_buttonWidthMedium, m_buttonWidthSmall + 2 * m_paddingLarge);
+        m_buttonWidthLarge = qMax(m_buttonWidthLarge, m_buttonWidthSmall + 4 * m_paddingLarge);
+    }
+
+    m_pageStackIndicatorWidth = themeParam(qreal(m_pageStackIndicatorWidth), "page_stack_indicator_width");
+    m_flickDeceleration = themeParam(m_flickDeceleration, "flick_deceleration");
+    m_maximumFlickVelocity = themeParam(m_maximumFlickVelocity, "maximum_flickVelocity");
+}
+
+// Two large covers or three small ones fit next to each other on a small screen.
+void ThemePrivate::loadCoverSizes()
+{
+    const int screenWidth = Screen::instance()->width();
+
+    if (Screen::instance()->sizeCategory() <= Screen::Medium) {
+        const qreal aspect = qreal(m_coverSizeSmall.height()) / m_coverSizeSmall.width();
+        const int available = screenWidth - 2 * int(m_paddingSmall + m_paddingLarge);
+        m_coverSizeSmall.setWidth(even((available - 2 * m_paddingLarge) / 3));
+        m_coverSizeLarge.setWidth(even((available - m_paddingLarge) / 2));
+        m_coverSizeSmall.setHeight(even(m_coverSizeSmall.width() * aspect));
+        m_coverSizeLarge.setHeight(even(m_coverSizeLarge.width() * aspect));
+        return;
+    }
+
+    const auto scaled = [this](const QSize &size) {
+        return QSize(even(size.width() * m_pixelRatio), even(size.height() * m_pixelRatio));
+    };
+    const int height = even((screenWidth - int(5 * m_paddingLarge) - int(m_paddingLarge * 3.333)
+                             - int(m_horizontalPageMargin)) / 2);
+    if (m_coverSizeLarge.height() < height)
+        m_coverSizeLarge = QSize(even(qreal(height) * m_coverSizeLarge.width() / m_coverSizeLarge.height()), height);
+    else
+        m_coverSizeLarge = scaled(m_coverSizeLarge);
+    m_coverSizeSmall = scaled(m_coverSizeSmall);
 }
 
 void ThemePrivate::processTextChunk(QString &result, QString &remainingText,
@@ -452,7 +617,7 @@ Theme *Theme::instance()
 
 Theme::Theme(QObject *parent)
     : QObject(parent)
-    , m_private(new ThemePrivate)
+    , m_private(ThemePrivate::instance())
 {
     // Connect font size change signals
     connect(m_private, &ThemePrivate::fontSizeTinyChanged,
@@ -469,11 +634,33 @@ Theme::Theme(QObject *parent)
             this, &Theme::fontSizeExtraLargeChanged);
     connect(m_private, &ThemePrivate::fontSizeHugeChanged,
             this, &Theme::fontSizeHugeChanged);
+
+    connect(m_private, &ThemePrivate::colorSchemeChanged, this, &Theme::colorSchemeChanged);
+    connect(m_private, &ThemePrivate::backgroundImageChanged, this, &Theme::backgroundImageChanged);
+    connect(m_private, &ThemePrivate::homeBackgroundImageChanged, this, &Theme::homeBackgroundImageChanged);
+    connect(m_private, &ThemePrivate::patternImageChanged, this, &Theme::patternImageChanged);
+    connect(m_private, &ThemePrivate::backgroundMaterialChanged, this, &Theme::backgroundMaterialChanged);
+    connect(m_private, &ThemePrivate::wallpaperFilterChanged, this, &Theme::wallpaperFilterChanged);
+    connect(m_private, &ThemePrivate::colorChanged, this, [this](int index) {
+        static void (Theme::* const signalOf[])() = {
+            &Theme::primaryColorChanged,
+            &Theme::secondaryColorChanged,
+            &Theme::highlightColorChanged,
+            &Theme::secondaryHighlightColorChanged,
+            &Theme::highlightBackgroundColorChanged,
+            &Theme::highlightDimmerColorChanged,
+            &Theme::overlayBackgroundColorChanged,
+            &Theme::backgroundGlowColorChanged,
+            &Theme::errorColorChanged,
+            &Theme::wallpaperOverlayColorChanged,
+            &Theme::coverOverlayColorChanged
+        };
+        emit (this->*signalOf[index])();
+    });
 }
 
 Theme::~Theme()
 {
-    delete m_private;
 }
 
 qreal Theme::pixelRatio() const
@@ -488,52 +675,28 @@ Theme::ColorScheme Theme::colorScheme() const
 
 void Theme::setColorScheme(ColorScheme colorScheme)
 {
-    if (m_private->m_colorScheme != colorScheme) {
-        ColorScheme oldScheme = m_private->m_colorScheme;
-        m_private->m_colorScheme = colorScheme;
-
-        // Update primary and secondary colors based on the new scheme
-        if (colorScheme == LightOnDark) {
-            m_private->m_primaryColor = m_private->m_lightPrimaryColor;
-            m_private->m_secondaryColor = m_private->m_lightSecondaryColor;
-        } else {
-            m_private->m_primaryColor = m_private->m_darkPrimaryColor;
-            m_private->m_secondaryColor = m_private->m_darkSecondaryColor;
-        }
-
-        // Update highlight-related colors for the new scheme
-        m_private->m_secondaryHighlightColor = secondaryHighlightFromColor(m_private->m_highlightColor, colorScheme);
-        m_private->m_highlightBackgroundColor = highlightBackgroundFromColor(m_private->m_highlightColor, colorScheme);
-        m_private->m_highlightDimmerColor = highlightDimmerFromColor(m_private->m_highlightColor, colorScheme);
-
-        emit colorSchemeChanged();
-        emit primaryColorChanged();
-        emit secondaryColorChanged();
-        emit secondaryHighlightColorChanged();
-        emit highlightBackgroundColorChanged();
-        emit highlightDimmerColorChanged();
-    }
+    m_private->setColorScheme(colorScheme);
 }
 
 // Basic property getters
 QString Theme::fontFamilyHeading() const { return m_private->m_fontFamilyHeading; }
 QString Theme::fontFamily() const { return m_private->m_fontFamily; }
-QColor Theme::highlightColor() const { return m_private->m_highlightColor; }
-QColor Theme::highlightBackgroundColor() const { return m_private->m_highlightBackgroundColor; }
-QColor Theme::highlightDimmerColor() const { return m_private->m_highlightDimmerColor; }
-QColor Theme::primaryColor() const { return m_private->m_primaryColor; }
-QColor Theme::secondaryColor() const { return m_private->m_secondaryColor; }
-QColor Theme::overlayBackgroundColor() const { return m_private->m_overlayBackgroundColor; }
-QColor Theme::secondaryHighlightColor() const { return m_private->m_secondaryHighlightColor; }
-QColor Theme::backgroundGlowColor() const { return m_private->m_backgroundGlowColor; }
-QColor Theme::errorColor() const { return m_private->m_errorColor; }
-QColor Theme::wallpaperOverlayColor() const { return m_private->m_wallpaperOverlayColor; }
-QColor Theme::coverOverlayColor() const { return m_private->m_coverOverlayColor; }
-QUrl Theme::backgroundImage() const { return m_private->m_backgroundImage; }
-QUrl Theme::homeBackgroundImage() const { return m_private->m_homeBackgroundImage; }
-QUrl Theme::patternImage() const { return m_private->m_patternImage; }
-QString Theme::backgroundMaterial() const { return m_private->m_backgroundMaterial; }
-QString Theme::wallpaperFilter() const { return m_private->m_wallpaperFilter; }
+QColor Theme::highlightColor() const { return m_private->themeColors()->color(ColorIndex::Highlight); }
+QColor Theme::highlightBackgroundColor() const { return m_private->themeColors()->color(ColorIndex::HighlightBackground); }
+QColor Theme::highlightDimmerColor() const { return m_private->themeColors()->color(ColorIndex::HighlightDimmer); }
+QColor Theme::primaryColor() const { return m_private->themeColors()->color(ColorIndex::Primary); }
+QColor Theme::secondaryColor() const { return m_private->themeColors()->color(ColorIndex::Secondary); }
+QColor Theme::overlayBackgroundColor() const { return m_private->themeColors()->color(ColorIndex::OverlayBackground); }
+QColor Theme::secondaryHighlightColor() const { return m_private->themeColors()->color(ColorIndex::SecondaryHighlight); }
+QColor Theme::backgroundGlowColor() const { return m_private->themeColors()->color(ColorIndex::BackgroundGlow); }
+QColor Theme::errorColor() const { return m_private->themeColors()->color(ColorIndex::Error); }
+QColor Theme::wallpaperOverlayColor() const { return m_private->themeColors()->color(ColorIndex::WallpaperOverlay); }
+QColor Theme::coverOverlayColor() const { return m_private->themeColors()->color(ColorIndex::CoverOverlay); }
+QUrl Theme::backgroundImage() const { return m_private->background().appPicture; }
+QUrl Theme::homeBackgroundImage() const { return m_private->background().homePicture; }
+QUrl Theme::patternImage() const { return m_private->background().pattern; }
+QString Theme::backgroundMaterial() const { return m_private->background().material; }
+QString Theme::wallpaperFilter() const { return m_private->background().filter; }
 
 // Font size getters
 int Theme::fontSizeTiny() const { return m_private->m_fontSizeTiny; }
@@ -595,7 +758,7 @@ qreal Theme::flickDeceleration() const { return m_private->m_flickDeceleration; 
 qreal Theme::maximumFlickVelocity() const { return m_private->m_maximumFlickVelocity; }
 float Theme::pageStackIndicatorWidth() const { return m_private->m_pageStackIndicatorWidth; }
 float Theme::highlightBackgroundOpacity() const { return m_private->m_highlightBackgroundOpacity; }
-int Theme::startDragDistance() const { return m_private->m_startDragDistance; }
+int Theme::startDragDistance() const { return QGuiApplication::styleHints()->startDragDistance(); }
 int Theme::minimumPressHighlightTime() const { return m_private->m_minimumPressHighlightTime; }
 
 // Opacity values
@@ -612,119 +775,49 @@ QColor Theme::darkSecondaryColor() const { return m_private->m_darkSecondaryColo
 
 QStringList Theme::launcherIconDirectories()
 {
-    return QStringList() << "/usr/share/icons/hicolor/86x86/apps"
-                        << "/usr/share/icons/hicolor/108x108/apps"
-                        << "/usr/share/icons/hicolor/128x128/apps"
-                        << "/usr/share/icons/hicolor/256x256/apps";
-    // For now return hardcoded paths - later can switch to: m_private->launcherIconDirectories();
+    return m_private->launcherIconDirectories();
 }
 
-// Theme color calculation methods
 QColor Theme::highlightFromColor(const QColor &color, ColorScheme scheme)
 {
-    QColor c = color.isValid() ? color : (scheme == LightOnDark ? QColor(0, 174, 255) : QColor(0, 122, 204));
-    qreal h, s, l, a;
-    c.getHslF(&h, &s, &l, &a);
-    if (scheme == LightOnDark) {
-        s = qMin(1.0, s * 1.1);
-        l = qMin(1.0, l * 1.15);
-    } else {
-        s = qMin(1.0, s * 0.9);
-        l = qMax(0.0, l * 0.65);
-    }
-    QColor out;
-    out.setHslF(h, s, l, a);
-    return out;
+    // Saturation and brightness allowed for each hue.
+    static const ColorLookup lightOnDark(QVector<QColor> { QColor::fromHsv(210, 127, 255),
+                                                           QColor::fromHsv(210, 102, 255),
+                                                           QColor::fromHsv(270, 127, 255) });
+    static const ColorLookup darkOnLight(QVector<QColor> { QColor::fromHsv(210, 255, 153) });
+
+    return (scheme == DarkOnLight ? darkOnLight : lightOnDark).remap(color);
 }
 
 QColor Theme::secondaryHighlightFromColor(const QColor &color, ColorScheme scheme)
 {
-    QColor c = highlightFromColor(color, scheme);
-    qreal h, s, l, a;
-    c.getHslF(&h, &s, &l, &a);
-    s = qMin(1.0, s * 0.6);
-    l = qMin(1.0, l * 0.95);
-    QColor out;
-    out.setHslF(h, s, l, a);
-    return out;
+    const int base = scheme == DarkOnLight ? 58 : 0;
+    QColor result = highlightFromColor(color, scheme).toRgb();
+    result.setRed(base + 197 * color.red() / 255);
+    result.setGreen(base + 197 * color.green() / 255);
+    result.setBlue(base + 197 * color.blue() / 255);
+    return result;
 }
 
 QColor Theme::highlightBackgroundFromColor(const QColor &color, ColorScheme scheme)
 {
-    QColor c = highlightFromColor(color, scheme);
-    c.setAlphaF(Theme::instance()->highlightBackgroundOpacity());
-    return c;
+    return QColor::fromHsvF(color.hueF(), 1.0, scheme == DarkOnLight ? 1.0 : 0.9).toRgb();
 }
 
 QColor Theme::highlightDimmerFromColor(const QColor &color, ColorScheme scheme)
 {
-    QColor c = highlightFromColor(color, scheme);
-    qreal h, s, l, a;
-    c.getHslF(&h, &s, &l, &a);
-    l = qMax(0.0, l * 0.5);
-    QColor out;
-    out.setHslF(h, s, l, a);
-    out.setAlphaF(qMin(1.0, Theme::instance()->highlightBackgroundOpacity() * 1.5));
-    return out;
+    return (scheme == DarkOnLight ? QColor::fromHsvF(color.hueF(), 0.6, 0.9)
+                                  : QColor::fromHsvF(color.hueF(), 1.0, 0.2)).toRgb();
 }
 
 QString Theme::_encodeTextLinks(const QString &text, bool shortenUrl)
 {
-    if (text.isEmpty()) return text;
-    QString out;
-    out.reserve(text.size() + 16);
-    QRegularExpression urlRe("(https?://|www\\.)[\\w\-._~:/?#\\[\\]@!$&'()*+,;=%]+",
-                             QRegularExpression::CaseInsensitiveOption);
-    QRegularExpression emailRe("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}",
-                               QRegularExpression::CaseInsensitiveOption);
-    auto encode = [&](const QString &input, const QRegularExpression &re, bool isUrl) {
-        QString result;
-        int last = 0;
-        auto it = re.globalMatch(input);
-        while (it.hasNext()) {
-            auto m = it.next();
-            result += input.midRef(last, m.capturedStart() - last).toString().toHtmlEscaped();
-            QString link = m.captured();
-            QString href = link;
-            if (isUrl && href.startsWith("www.", Qt::CaseInsensitive)) {
-                href.prepend("http://");
-            }
-            QString label = link;
-            if (shortenUrl && isUrl) {
-                // Keep scheme/host, elide path
-                int slash = label.indexOf('/', label.startsWith("http") ? label.indexOf("://") + 3 : 0);
-                if (slash > 0 && slash < label.size()-1) {
-                    label = label.left(slash+1) + "…";
-                }
-            }
-            result += QStringLiteral("<a href=\"") + href.toHtmlEscaped() + QStringLiteral("\">")
-                    + label.toHtmlEscaped() + QStringLiteral("</a>");
-            last = m.capturedEnd();
-        }
-        result += input.midRef(last).toString().toHtmlEscaped();
-        return result;
-    };
-
-    // First URLs, then emails on the remaining text prevents nested anchors
-    QString tmp = encode(text, urlRe, true);
-    return encode(tmp, emailRe, false);
+    return encodeTextLinks(text, shortenUrl);
 }
 
 void Theme::_setHighlightColor(QColor color)
 {
-    if (m_private->m_highlightColor != color) {
-        m_private->m_highlightColor = color;
-
-        // Update related highlight colors based on the new highlight color
-        m_private->m_secondaryHighlightColor = secondaryHighlightFromColor(color, m_private->m_colorScheme);
-        m_private->m_highlightBackgroundColor = highlightBackgroundFromColor(color, m_private->m_colorScheme);
-        m_private->m_highlightDimmerColor = highlightDimmerFromColor(color, m_private->m_colorScheme);
-
-        emit highlightColorChanged();
-        emit secondaryHighlightColorChanged();
-        emit highlightBackgroundColorChanged();
-        emit highlightDimmerColorChanged();
-    }
+    m_private->themeColors()->setColor(ColorIndex::Highlight, color);
 }
 
 QString Theme::highlightText(const QString &text, const QVariant &pattern, const QColor &color)

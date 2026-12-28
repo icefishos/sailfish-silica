@@ -3,129 +3,111 @@
 #include "silicatheme_p.h"
 #include "silicatheme.h"
 
+#include <QDebug>
+
 namespace Silica {
 
 ThemeColors::ThemeColors(ThemePrivate *theme)
-    : MDConfGroup("/desktop/jolla/theme/color")
+    : MDConfGroup("/desktop/jolla/theme/color", nullptr, BindProperties)
     , m_theme(theme)
 {
 }
 
-QColor ThemeColors::color(ColorIndex index) const
+ThemeColors::~ThemeColors()
 {
-    // Check for runtime override first
-    auto it = m_runtimeColors.find(index);
-    if (it != m_runtimeColors.end()) {
-        return it.value();
-    }
-
-    // Fall back to computed defaults
-    return computeDefaultColor(index);
 }
 
 void ThemeColors::setColor(ColorIndex index, const QColor &color)
 {
-    if (color.isValid()) {
-        m_runtimeColors[index] = color;
-    } else {
-        m_runtimeColors.remove(index);
+    Entry &entry = m_entries[int(index)];
+    entry.source = Application;
+    if (entry.pending != color) {
+        entry.pending = color;
+        m_theme->scheduleUpdate();
     }
-
-    // Notify palettes of color change
-    refreshPalettes();
 }
 
-QColor ThemeColors::computeDefaultColor(ColorIndex index) const
+void ThemeColors::configure(ColorIndex index, const QString &value)
 {
-    Theme::ColorScheme currentScheme = m_theme->m_colorScheme;
-    QColor baseHighlight = getBaseHighlightColor();
+    Entry &entry = m_entries[int(index)];
+    if (entry.source == Application)
+        return;
 
-    return getColorForScheme(index, currentScheme, baseHighlight);
+    const QColor color(value);
+    if (!color.isValid() && !value.isEmpty())
+        qWarning() << "Invalid theme color defined:" << value;
+    entry.source = color.isValid() ? Configuration : Default;
+    entry.pending = color.isValid() ? color : defaultColor(index);
+    if (entry.pending != entry.color)
+        m_theme->scheduleUpdate();
 }
 
-QColor ThemeColors::getBaseHighlightColor() const
+QColor ThemeColors::defaultColor(ColorIndex index) const
 {
-    // Standard default highlight color
-    return QColor(127, 223, 255);
+    if (index == ColorIndex::Highlight)
+        return QColor(127, 223, 255);
+    return colorForScheme(index, m_theme->m_colorScheme, color(ColorIndex::Highlight));
 }
 
-QColor ThemeColors::getColorForScheme(ColorIndex index, Theme::ColorScheme scheme, const QColor &highlight)
+QColor ThemeColors::colorForScheme(ColorIndex index, Theme::ColorScheme scheme, const QColor &highlight)
 {
-    using CS = Theme::ColorScheme;
+    const bool dark = scheme == Theme::DarkOnLight;
 
     switch (index) {
     case ColorIndex::Primary:
-        return (scheme == CS::DarkOnLight)
-            ? QColor(0, 0, 0)
-            : QColor(255, 255, 255);
-
+        return dark ? QColor(0, 0, 0) : QColor(255, 255, 255);
     case ColorIndex::Secondary:
-        return (scheme == CS::DarkOnLight)
-            ? QColor(69, 69, 69)
-            : QColor(186, 186, 186);
-
+        return dark ? QColor(69, 69, 69) : QColor(186, 186, 186);
     case ColorIndex::Highlight:
         return Theme::highlightFromColor(highlight, scheme);
-
     case ColorIndex::SecondaryHighlight:
         return Theme::secondaryHighlightFromColor(highlight, scheme);
-
     case ColorIndex::HighlightBackground:
         return Theme::highlightBackgroundFromColor(highlight, scheme);
-
     case ColorIndex::HighlightDimmer:
         return Theme::highlightDimmerFromColor(highlight, scheme);
-
     case ColorIndex::OverlayBackground:
-        return (scheme == CS::DarkOnLight)
-            ? QColor(0xEE, 0xEE, 0xEE)
-            : QColor(Qt::black);
-
+        return dark ? QColor(0xEE, 0xEE, 0xEE) : QColor(Qt::black);
     case ColorIndex::BackgroundGlow:
-        return (scheme == CS::DarkOnLight) ? highlight : QColor(Qt::transparent);
-
+        return dark ? highlight : QColor(Qt::transparent);
     case ColorIndex::Error:
-        return (scheme == CS::DarkOnLight) ? QColor("#f62929") : QColor("#ff4d4d");
-
+        return dark ? QColor("#f62929") : QColor("#ff4d4d");
     case ColorIndex::WallpaperOverlay:
-        return (scheme == CS::DarkOnLight)
-            ? QColor(255, 255, 255, 0x5A)
-            : QColor(0, 0, 0, 0x99);
-
+        return dark ? QColor(255, 255, 255, 0x5A) : QColor(0, 0, 0, 0x99);
     case ColorIndex::CoverOverlay:
-        if (scheme == CS::DarkOnLight) {
-            return QColor::fromHsvF(highlight.hueF(), 0.5, 1.0, 0.3).toRgb();
-        } else {
-            return QColor::fromHsvF(highlight.hueF(), 1.0, 0.4, 0.5).toRgb();
-        }
-
+        return dark ? QColor::fromHsvF(highlight.hueF(), 0.5, 1.0, 0.3).toRgb()
+                    : QColor::fromHsvF(highlight.hueF(), 1.0, 0.4, 0.5).toRgb();
     default:
         return QColor();
     }
 }
 
-void ThemeColors::refreshPalettes()
+void ThemeColors::update()
 {
-    for (PalettePrivate *palette : m_palettes) {
-        if (palette) {
-            palette->updateColors();
-        }
+    for (int i = 0; i < int(ColorIndex::ColorCount); ++i) {
+        const ColorIndex index = ColorIndex(i);
+        Entry &entry = m_entries[i];
+        if (entry.source == Default)
+            entry.pending = defaultColor(index);
+        if (entry.color == entry.pending)
+            continue;
+
+        entry.color = entry.pending;
+        emit m_theme->colorChanged(i);
+        PalettePrivate::forEach(m_palettes, [index](PalettePrivate *palette) {
+            if (!palette->isExplicit(index))
+                palette->resetColor(index);
+        });
     }
+
+    PalettePrivate::forEach(m_palettes, [](PalettePrivate *palette) {
+        palette->followColorScheme();
+    });
 }
 
-void ThemeColors::addPalette(PalettePrivate* palette)
+void ThemeColors::addPalette(PalettePrivate *palette)
 {
-    if (palette && !m_palettes.contains(palette)) {
-        m_palettes.insert(palette);
-        palette->updateColors();
-    }
-}
-
-void ThemeColors::removePalette(PalettePrivate* palette)
-{
-    if (palette) {
-        m_palettes.remove(palette);
-    }
+    palette->linkTo(&m_palettes);
 }
 
 } // namespace Silica

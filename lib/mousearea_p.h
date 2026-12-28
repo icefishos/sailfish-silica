@@ -17,9 +17,7 @@ public:
         return static_cast<MouseAreaPrivate *>(mouseArea->d_func());
     }
 
-    void highlightedChanged();
-
-    bool m_highlighted;
+    void highlightedChanged() override;
 };
 
 } // namespace Silica
