@@ -78,7 +78,10 @@ Private.Window {
 
     property color dimmedRegionColor: palette.highlightDimmerColor
 
-    property bool _dimScreen: { return false }
+    // Menus bind _dimScreen and restore this binding when they close.
+    // Qt 5.15 drops constant bindings, so it reads a property.
+    property bool _dimByDefault: false
+    property bool _dimScreen: { return _dimByDefault }
     readonly property bool _dimmingActive: _dimScreen || dimAnimation.running
 
     property color _pageColor: {
