@@ -16,13 +16,12 @@ DeclarativeCoverWindow::DeclarativeCoverWindow(QWindow *parent)
 
     setObjectName(QStringLiteral("CoverWindow"));
     setFlags(flags() | Qt::CoverWindow | Qt::FramelessWindowHint);
-    if (requestedFormat().alphaBufferSize() > 0) {
-        setColor(Qt::transparent);
-    } else {
-        qWarning("The cover has no alpha channel and will be black: "
-                 "call QQuickWindow::setDefaultAlphaBuffer(true) before creating windows");
-        setColor(Qt::black);
-    }
+
+    // The home screen draws the ambience behind the cover.
+    QSurfaceFormat format = requestedFormat();
+    format.setAlphaBufferSize(8);
+    setFormat(format);
+    setColor(Qt::transparent);
 }
 
 DeclarativeCoverWindow::~DeclarativeCoverWindow()
@@ -55,6 +54,7 @@ void DeclarativeCoverWindow::setCover(DeclarativeCover *cover)
         connect(this, &QWindow::visibleChanged, this, &DeclarativeCoverWindow::updateCoverVisibility);
     }
     hideCoverOfVisibleWindow();
+    updateWindowProperties();
     emit coverChanged();
 }
 
